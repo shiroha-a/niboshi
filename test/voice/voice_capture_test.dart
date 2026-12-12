@@ -68,6 +68,48 @@ void main() {
     });
   });
 
+  group('buildMeterCaptureOptions', () {
+    test('デスクトップでは NS オフ・ゲイン 0 dB でもカスタムキャプチャ（RNNoise）を使う', () {
+      const settings = AudioSettings(
+        inputDeviceId: 'mic-1',
+        noiseSuppressionMode: NoiseSuppressionMode.off,
+        echoCancellation: true,
+        autoGainControl: false,
+      );
+      // 送信用は WebRTC 標準の取り込み。
+      expect(
+        buildAudioCaptureOptions(settings, rnnoiseAvailable: true).usesCustomCapturer,
+        isFalse,
+      );
+      final opts = buildMeterCaptureOptions(settings, rnnoiseAvailable: true);
+      expect(opts.usesCustomCapturer, isTrue);
+      expect(opts.rnnoise, isTrue);
+      expect(opts.deviceId, 'mic-1');
+      expect(opts.autoGainControl, isFalse);
+      expect(opts.toMediaConstraintsMap()['rnnoise'], isTrue);
+    });
+
+    test('デスクトップで送信用が既にカスタムキャプチャなら同じオプションを使う', () {
+      const settings = AudioSettings(
+        noiseSuppressionMode: NoiseSuppressionMode.off,
+        inputGainDb: 6,
+      );
+      final send = buildAudioCaptureOptions(settings, rnnoiseAvailable: true);
+      final meter = buildMeterCaptureOptions(settings, rnnoiseAvailable: true);
+      expect(meter.rnnoise, send.rnnoise);
+      expect(meter.inputGainDb, send.inputGainDb);
+      expect(meter.toMediaConstraintsMap(), send.toMediaConstraintsMap());
+    });
+
+    test('カスタムキャプチャがない環境（Android 等）では送信用と同じ', () {
+      const settings = AudioSettings(noiseSuppressionMode: NoiseSuppressionMode.off);
+      final send = buildAudioCaptureOptions(settings, rnnoiseAvailable: false);
+      final meter = buildMeterCaptureOptions(settings, rnnoiseAvailable: false);
+      expect(meter.usesCustomCapturer, isFalse);
+      expect(meter.toMediaConstraintsMap(), send.toMediaConstraintsMap());
+    });
+  });
+
   group('buildAudioCaptureOptions', () {
     test('off 時は NS・voiceIsolation・typingNoiseDetection・rnnoise がすべて無効', () {
       const settings = AudioSettings(
