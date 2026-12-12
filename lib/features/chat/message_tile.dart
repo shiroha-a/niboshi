@@ -12,6 +12,7 @@ import '../../app/responsive.dart';
 import '../../app/theme.dart';
 import '../../app/widgets/mv_avatar.dart';
 import '../../app/widgets/mv_card.dart';
+import '../../core/logging.dart';
 import 'attachments.dart';
 import 'message_actions.dart';
 import 'message_grouping.dart';
@@ -462,6 +463,18 @@ class TimelineEventBuilder extends StatefulWidget {
 class _TimelineEventBuilderState extends State<TimelineEventBuilder> {
   Future<Event?>? _future;
 
+  /// 取得に失敗したら Future を捨て、次の再描画（タイムライン更新など）で取り直す。
+  /// 見つからなかった（null）ときは取り直さない。
+  Future<Event?> _load() {
+    late final Future<Event?> future;
+    future = widget.timeline.getEventById(widget.eventId).catchError((Object e, StackTrace s) {
+      log('chat').fine('イベントを取得できません: ${widget.eventId}', e, s);
+      if (identical(_future, future)) _future = null;
+      return null;
+    });
+    return future;
+  }
+
   @override
   void didUpdateWidget(TimelineEventBuilder oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -476,7 +489,7 @@ class _TimelineEventBuilderState extends State<TimelineEventBuilder> {
     for (final e in widget.timeline.events) {
       if (e.eventId == widget.eventId) return widget.builder(context, e);
     }
-    final future = _future ??= widget.timeline.getEventById(widget.eventId);
+    final future = _future ??= _load();
     return FutureBuilder<Event?>(
       // Future が変わったら前のイベントを引き継がない。
       key: ObjectKey(future),

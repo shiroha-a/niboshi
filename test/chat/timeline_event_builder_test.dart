@@ -61,6 +61,30 @@ void main() {
     expect(requested, [r'$a']);
   });
 
+  testWidgets('取得に失敗したら次の再描画で取り直す', (tester) async {
+    var fail = true;
+    when(() => timeline.getEventById(any())).thenAnswer((inv) async {
+      final id = inv.positionalArguments.single as String;
+      requested.add(id);
+      if (fail) throw Exception('offline');
+      return _event(id, 'A');
+    });
+    await tester.pumpWidget(wrap(r'$a'));
+    await tester.pump();
+    expect(find.text('0:…'), findsOneWidget);
+
+    fail = false;
+    await tester.pumpWidget(wrap(r'$a', generation: 1));
+    await tester.pump();
+    expect(find.text('1:A'), findsOneWidget);
+
+    // 取得できたあとは再描画しても取り直さない。
+    await tester.pumpWidget(wrap(r'$a', generation: 2));
+    await tester.pump();
+    expect(find.text('2:A'), findsOneWidget);
+    expect(requested, [r'$a', r'$a']);
+  });
+
   testWidgets('eventId が変わったら取り直し、前のイベントを出さない', (tester) async {
     remote[r'$a'] = _event(r'$a', 'A');
     remote[r'$b'] = _event(r'$b', 'B');
