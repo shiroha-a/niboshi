@@ -80,7 +80,69 @@ jobs:
           cache: true
       - name: Android SDK の API 37 を導入
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" > /dev/null
-      - run: flutter build apk --release --split-per-abi
+      - name: Android リリース鍵を復号
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            # フォーク PR には Secrets が渡らないため、その場合だけデバッグ鍵を許す。
+            if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+              echo "::warning::リリース鍵が未設定のため、デバッグ鍵で署名します（フォーク PR など）。"
+              exit 0
+            fi
+            echo "::error::$GITHUB_EVENT_NAME のビルドには ANDROID_KEYSTORE_BASE64 が必要です。"
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" \
+            | tr -d ' \t\r\n' \
+            | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          chmod 600 "$RUNNER_TEMP/release.keystore"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+      - name: APK をビルド
+        run: flutter build apk --release --split-per-abi
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      - name: APK の署名を検証
+        env:
+          ANDROID_CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
+        run: |
+          set -o pipefail
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner \
+            | grep -v -- '-rc' | sort -V | tail -n1 || true)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner が見つかりませんでした（ANDROID_HOME=$ANDROID_HOME）"
+            exit 1
+          fi
+          for apk in build/app/outputs/flutter-apk/*.apk; do
+            echo "=== $apk ==="
+            "$APKSIGNER" verify --print-certs "$apk"
+          done
+          if [ -n "$ANDROID_CERT_SHA256" ]; then
+            expected="$(printf '%s' "$ANDROID_CERT_SHA256" \
+              | tr -d '[:space:]:' \
+              | tr '[:upper:]' '[:lower:]' \
+              | sed 's/^sha256//')"
+            if ! printf '%s' "$expected" | grep -Eq '^[0-9a-f]{64}$'; then
+              echo "::error::ANDROID_CERT_SHA256 は 64 桁の SHA-256（16 進）で指定してください。"
+              exit 1
+            fi
+            for apk in build/app/outputs/flutter-apk/*.apk; do
+              actual="$("$APKSIGNER" verify --print-certs "$apk" \
+                | awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print $2; exit}' \
+                | tr -d '[:space:]:' \
+                | tr '[:upper:]' '[:lower:]')"
+              if [ "$actual" != "$expected" ]; then
+                echo "::error::$(basename "$apk") の署名証明書 SHA-256 が想定と異なります（expected=$expected actual=$actual）"
+                exit 1
+              fi
+            done
+          fi
+      - name: リリース鍵を削除
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
       - uses: actions/upload-artifact@v4
         with:
           name: matrix-voice-android

@@ -51,5 +51,13 @@ app.*.map.json
 /.tmp/
 *.iml
 
+# Android の署名鍵（絶対にコミットしない）
+/android/key.properties
+*.jks
+*.keystore
+*.p12
+*.keystore.b64
+*.p12.b64
+
 # FVM
 .fvm/

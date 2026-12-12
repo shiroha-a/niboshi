@@ -59,7 +59,30 @@ flutter build apk --release --split-per-abi
 # → build/app/outputs/flutter-apk/
 ```
 
-リリース用の署名は未設定で、今はデバッグ鍵で署名しています。配布する場合は `android/app/build.gradle.kts` の `signingConfig` を設定してください。
+#### リリース署名
+
+配布用の APK は GitHub Actions Secrets に保管したリリース鍵で署名します。鍵とパスワードはリポジトリにコミットしません。
+
+| Secret 名 | 必須 | 内容 |
+| --- | --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | 必須 | リリースキーストア（PKCS12）を base64 にしたもの |
+| `ANDROID_KEYSTORE_PASSWORD` | 必須 | キーストアのパスワード |
+| `ANDROID_KEY_ALIAS` | 必須 | 鍵のエイリアス（例: `matrixvoice`） |
+| `ANDROID_KEY_PASSWORD` | 必須 | 鍵のパスワード（PKCS12 ではストアと同じ） |
+| `ANDROID_CERT_SHA256` | 任意（強く推奨） | 証明書の SHA-256 フィンガープリント。設定すると CI が署名を照合します |
+
+鍵の作成と Secrets への登録手順は [docs/android-release-signing.md](docs/android-release-signing.md) を参照してください。Secrets は CI を実行するリポジトリに登録します。同一リポジトリのブランチ PR にも渡るため、書き込み権限の管理に注意してください。
+
+ローカルでリリースビルドする場合は `android/key.properties` を用意します（`storeFile` は絶対パスで指定します。Windows では `C:/keys/release.keystore` のように `/` を使います）。
+
+```properties
+storeFile=/absolute/path/to/release.keystore
+storePassword=********
+keyAlias=matrixvoice
+keyPassword=********
+```
+
+デバッグ鍵で署名したビルドから切り替えるときは、一度だけアンインストールが必要です。切り替え後のビルドは上書きで更新できます。
 
 ### Windows
 

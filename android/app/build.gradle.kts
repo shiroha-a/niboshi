@@ -1,7 +1,49 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// リリース署名の設定を読み込む。CI では環境変数、ローカルでは android/key.properties を使う。
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+
+// 環境変数を優先し、空文字なら key.properties の値を使う。
+fun signingValue(envName: String, propertyName: String): String? {
+    val envValue = System.getenv(envName)
+    if (!envValue.isNullOrBlank()) return envValue
+    val propertyValue = keystoreProperties.getProperty(propertyName)
+    if (!propertyValue.isNullOrBlank()) return propertyValue
+    return null
+}
+
+val releaseStoreFile = signingValue("ANDROID_KEYSTORE_PATH", "storeFile")
+val releaseStorePassword = signingValue("ANDROID_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = signingValue("ANDROID_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = signingValue("ANDROID_KEY_PASSWORD", "keyPassword")
+
+// 4 項目のうち 1 つでも設定されているなら、すべて揃っていることを要求する。
+// 一部だけ設定された状態で黙ってデバッグ鍵へ落ちるのを防ぐ。
+val releaseSigningValues = listOf(
+    "ANDROID_KEYSTORE_PATH / storeFile" to releaseStoreFile,
+    "ANDROID_KEYSTORE_PASSWORD / storePassword" to releaseStorePassword,
+    "ANDROID_KEY_ALIAS / keyAlias" to releaseKeyAlias,
+    "ANDROID_KEY_PASSWORD / keyPassword" to releaseKeyPassword,
+)
+if (releaseSigningValues.any { it.second != null }) {
+    val missingSettings = releaseSigningValues.filter { it.second == null }.map { it.first }
+    if (missingSettings.isNotEmpty()) {
+        throw GradleException(
+            "リリース署名の設定が不足しています: ${missingSettings.joinToString(", ")}。" +
+                " android/key.properties か環境変数を設定してください。"
+        )
+    }
 }
 
 android {
@@ -32,11 +74,30 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        val storeFilePath = releaseStoreFile
+        if (storeFilePath != null) {
+            create("release") {
+                storeFile = file(storeFilePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            val releaseSigningConfig = signingConfigs.findByName("release")
+            if (releaseSigningConfig != null) {
+                signingConfig = releaseSigningConfig
+            } else {
+                // リリース鍵が無いローカル／フォークビルドはデバッグ鍵で署名する。
+                logger.warn(
+                    "リリース署名鍵が未設定のため、デバッグ鍵で署名します（ローカル／フォークビルド向け）。"
+                )
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 }
