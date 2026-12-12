@@ -53,6 +53,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:http/http.dart' as http;
 import 'package:livekit_client/livekit_client.dart' as lk;
 import 'package:matrix/matrix.dart';
+import 'package:meta/meta.dart';
 
 import '../../core/logging.dart';
 import 'android_recording.dart';
@@ -66,6 +67,7 @@ import 'rtc/matrix_rtc_api.dart';
 import 'rtc/matrix_rtc_session.dart';
 import 'rtc/membership_manager.dart';
 import 'rtc/transport_discovery.dart';
+import 'stream_audio_settings.dart';
 import 'vad_gate.dart';
 import 'voice_models.dart';
 
@@ -214,9 +216,12 @@ class VoiceController {
       LivekitTokenEndpoint.getToken,
     ],
     this.membershipConfig = const RtcMembershipConfig(),
+    StreamAudioSettingsStore? streamAudioSettingsStore,
   }) : _settings = settings,
        _http = httpClient ?? http.Client(),
        _ownsHttp = httpClient == null,
+       _streamAudioSettingsStore =
+           streamAudioSettingsStore ?? const StreamAudioSettingsStore(),
        sessions = sessionManager ?? MatrixRtcSessionManager(client),
        _ownsSessions = sessionManager == null,
        _gate = VadGate(thresholdDb: settings.vadThresholdDb) {
@@ -299,6 +304,25 @@ class VoiceController {
   final Map<String, _SubscriberSfu> _subscriberSfus = {};
   final Set<String> _mutedStreamAudios = {};
   final Map<String, double> _streamAudioVolumes = {};
+  final StreamAudioSettingsStore _streamAudioSettingsStore;
+
+  /// 配信音声設定の復元処理（多重起動防止のため Future を保持する）。
+  Future<void>? _streamAudioRestore;
+  bool _streamAudioRestoreStarted = false;
+  bool _streamAudioRestored = false;
+
+  /// 復元前にユーザーがミュートを操作した配信 ID。
+  ///
+  /// 解除は集合から消すだけなので、操作した事実を別に覚えておかないと
+  /// 遅れて届いた保存値で再ミュートされてしまう。
+  final Set<String> _streamAudioMutedTouched = {};
+
+  Timer? _streamAudioSaveTimer;
+
+  /// 配信音声設定の保存を直列化するための実行中 Future。
+  Future<void>? _streamAudioSave;
+  bool _streamAudioSavePending = false;
+
   final Map<String, lk.RemoteVideoTrack> _videoTracks = {};
   String? _focusedStreamId;
 
@@ -1078,6 +1102,8 @@ class VoiceController {
       ),
     );
     if (roomId != null && !_roomChanged.isClosed) _roomChanged.add(roomId);
+    // 退出直後に終了しても直前の音量変更を失わないようにする。
+    await _flushStreamAudioSave();
   }
 
   Future<void> _failCall(String message) async {
@@ -1162,8 +1188,7 @@ class VoiceController {
     _room = null;
     _localIdentity = null;
     _videoTracks.clear();
-    _mutedStreamAudios.clear();
-    _streamAudioVolumes.clear();
+    // 配信音声の音量・ローカルミュートは通話をまたいで記憶するためクリアしない。
     _focusedStreamId = null;
     _gate.reset();
     await _updateMeter();
@@ -1335,26 +1360,12 @@ class VoiceController {
     if (room == null || !_state.isActive) return;
     final memberships = _session?.memberships ?? const <RtcCallMembership>[];
     final identityMap = _buildIdentityKeyMap(memberships);
-    // メンバーシップ遅延到着でハッシュ化 ID が解決された場合、配信ミュート・選択状態を引き継ぐ。
-    if (_mutedStreamAudios.isNotEmpty && identityMap.isNotEmpty) {
-      final migrated = {
-        for (final id in _mutedStreamAudios) migrateStreamId(id, identityMap),
-      };
-      _mutedStreamAudios
-        ..clear()
-        ..addAll(migrated);
-    }
-    if (_streamAudioVolumes.isNotEmpty && identityMap.isNotEmpty) {
-      final migrated = <String, double>{};
-      for (final e in _streamAudioVolumes.entries) {
-        migrated[migrateStreamId(e.key, identityMap)] = e.value;
+    // メンバーシップ遅延到着でハッシュ化 ID が解決された場合、配信ミュート・音量・選択状態を引き継ぐ。
+    if (identityMap.isNotEmpty) {
+      migrateStreamAudioKeys(identityMap);
+      if (_focusedStreamId != null) {
+        _focusedStreamId = migrateStreamId(_focusedStreamId!, identityMap);
       }
-      _streamAudioVolumes
-        ..clear()
-        ..addAll(migrated);
-    }
-    if (_focusedStreamId != null && identityMap.isNotEmpty) {
-      _focusedStreamId = migrateStreamId(_focusedStreamId!, identityMap);
     }
     final lkRoom = _lkRoom;
     final me = client.userID;
@@ -1714,15 +1725,185 @@ class VoiceController {
   /// 配信 ID に対応する映像トラックを返す（UI の VideoTrackRenderer 用）。
   lk.VideoTrack? videoTrackFor(String streamId) => _videoTracks[streamId];
 
+  /// 保存済みの配信音声設定（音量・ローカルミュート）を復元する。
+  ///
+  /// 既に購読中の画面共有音声があれば再適用し、参加者一覧にも反映する。
+  /// 復元の完了前にユーザーが操作した設定は上書きしない。
+  Future<void> restoreStreamAudioPreferences() =>
+      _streamAudioRestore ??= _restoreStreamAudioPreferences();
+
+  Future<void> _restoreStreamAudioPreferences() async {
+    _streamAudioRestoreStarted = true;
+    try {
+      final saved = await _streamAudioSettingsStore.load();
+      for (final entry in saved.entries) {
+        final setting = entry.value;
+        // 復元前にユーザーが解除していた場合は、その操作を優先する。
+        if (setting.muted && !_streamAudioMutedTouched.contains(entry.key)) {
+          _mutedStreamAudios.add(entry.key);
+        }
+        // 復元前にユーザーが音量を変更していた場合は、その値を優先する。
+        if (setting.volume != kDefaultParticipantVolume &&
+            !_streamAudioVolumes.containsKey(entry.key)) {
+          _streamAudioVolumes[entry.key] = setting.volume;
+        }
+      }
+      // 復元より先に参加・購読していたトラックにも反映する。
+      for (final streamId in saved.keys) {
+        await _applyStreamAudioToRooms(streamId);
+      }
+      _rebuildParticipants();
+    } finally {
+      _streamAudioRestored = true;
+      _streamAudioMutedTouched.clear();
+      // 復元中に保留したユーザー操作があれば、ここでまとめて保存する。
+      if (_streamAudioSavePending) _scheduleStreamAudioSave();
+    }
+  }
+
+  /// 現在の音量・ローカルミュートを保存用の設定にまとめる。
+  ///
+  /// 既定値（100%・ミュート解除）のエントリは含めない。
+  Map<String, StreamAudioSettings> _streamAudioSettingsSnapshot() {
+    final streamIds = <String>{
+      ..._streamAudioVolumes.keys,
+      ..._mutedStreamAudios,
+    };
+    final out = <String, StreamAudioSettings>{};
+    for (final id in streamIds) {
+      final setting = StreamAudioSettings(
+        volume: _streamAudioVolumes[id] ?? kDefaultParticipantVolume,
+        muted: _mutedStreamAudios.contains(id),
+      );
+      if (!setting.isDefault) out[id] = setting;
+    }
+    return out;
+  }
+
+  /// 保存を予約する。実行中の保存があれば、その完了後に最新状態を保存し直す。
+  ///
+  /// スライダーのドラッグなどで連続して呼ばれても、保存の順序が逆転しない。
+  /// 復元完了までは保存しない（未復元のエントリを空のスナップショットで
+  /// 上書きしてしまわないため）。
+  void _scheduleStreamAudioSave() {
+    _streamAudioSavePending = true;
+    if (_streamAudioRestoreStarted && !_streamAudioRestored) return;
+    if (_streamAudioSave != null) return;
+    _streamAudioSaveTimer ??= Timer(const Duration(milliseconds: 200), () {
+      _streamAudioSaveTimer = null;
+      _startStreamAudioSave();
+    });
+  }
+
+  /// メンバーシップ遅延到着でハッシュ化 ID が解決されたときに、
+  /// 配信音声のミュート・音量・操作履歴を正規キーへ移行する。
+  @visibleForTesting
+  void migrateStreamAudioKeys(Map<String, String> identityMap) {
+    if (identityMap.isEmpty) return;
+    var streamAudioMigrated = false;
+    final migratedStreamIds = <String>{};
+    if (_mutedStreamAudios.isNotEmpty) {
+      final migrated = <String>{};
+      for (final id in _mutedStreamAudios) {
+        final next = migrateStreamId(id, identityMap);
+        if (next != id) {
+          streamAudioMigrated = true;
+          migratedStreamIds.add(next);
+        }
+        migrated.add(next);
+      }
+      _mutedStreamAudios
+        ..clear()
+        ..addAll(migrated);
+    }
+    if (_streamAudioMutedTouched.isNotEmpty) {
+      final migrated = <String>{
+        for (final id in _streamAudioMutedTouched)
+          migrateStreamId(id, identityMap),
+      };
+      _streamAudioMutedTouched
+        ..clear()
+        ..addAll(migrated);
+    }
+    if (_streamAudioVolumes.isNotEmpty) {
+      // 挿入順に依存せず、ハッシュ化 ID 側（今回の通話での操作）で正規キー側を上書きする。
+      final preserved = <String, double>{};
+      final overrides = <String, double>{};
+      for (final e in _streamAudioVolumes.entries) {
+        final next = migrateStreamId(e.key, identityMap);
+        if (next != e.key) {
+          streamAudioMigrated = true;
+          migratedStreamIds.add(next);
+          overrides[next] = e.value;
+        } else {
+          preserved[e.key] = e.value;
+        }
+      }
+      _streamAudioVolumes
+        ..clear()
+        ..addAll(preserved)
+        ..addAll(overrides);
+    }
+    // 正規化したキーを保存データにも反映し、購読中のトラックにも再適用する。
+    if (streamAudioMigrated) {
+      _scheduleStreamAudioSave();
+      for (final streamId in migratedStreamIds) {
+        unawaited(_applyStreamAudioToRooms(streamId));
+      }
+    }
+  }
+
+  void _startStreamAudioSave() {
+    _streamAudioSaveTimer?.cancel();
+    _streamAudioSaveTimer = null;
+    if (_streamAudioSave != null) return;
+    _streamAudioSave = _runStreamAudioSave();
+  }
+
+  Future<void> _runStreamAudioSave() async {
+    try {
+      while (_streamAudioSavePending) {
+        _streamAudioSavePending = false;
+        await _streamAudioSettingsStore.save(_streamAudioSettingsSnapshot());
+      }
+    } on Object catch (e) {
+      log('voice').warning('配信音声設定の保存に失敗しました', e);
+    } finally {
+      _streamAudioSave = null;
+    }
+    // 保存中に新しい変更が来ていたら、改めて保存を予約する。
+    if (_streamAudioSavePending) _scheduleStreamAudioSave();
+  }
+
+  /// 予約済みの保存をキャンセルして即座に書き込む（退出・終了時用）。
+  Future<void> _flushStreamAudioSave() async {
+    final restore = _streamAudioRestore;
+    if (restore != null) await restore;
+    for (;;) {
+      _streamAudioSaveTimer?.cancel();
+      _streamAudioSaveTimer = null;
+      final save = _streamAudioSave;
+      if (save != null) {
+        await save;
+        continue;
+      }
+      if (!_streamAudioSavePending) break;
+      _startStreamAudioSave();
+    }
+  }
+
   /// 配信（画面共有）の独立音声トラックのみをローカルミュート／解除する。
   ///
   /// 配信者のマイク音声（`TrackSource.microphone`）には影響しない。
   Future<void> setStreamAudioMuted(String streamId, bool muted) async {
+    // 復元が遅れて届いても、この操作を打ち消さないように記録する。
+    _streamAudioMutedTouched.add(streamId);
     if (muted) {
       _mutedStreamAudios.add(streamId);
     } else {
       _mutedStreamAudios.remove(streamId);
     }
+    _scheduleStreamAudioSave();
     await _applyStreamAudioToRooms(streamId);
     _rebuildParticipants();
   }
@@ -1732,6 +1913,7 @@ class VoiceController {
   /// 配信者のマイク音声（`TrackSource.microphone`）には影響しない。
   Future<void> setStreamAudioVolume(String streamId, double volume) async {
     _streamAudioVolumes[streamId] = clampParticipantVolume(volume);
+    _scheduleStreamAudioSave();
     await _applyStreamAudioToRooms(streamId);
     _rebuildParticipants();
   }
@@ -2052,6 +2234,8 @@ class VoiceController {
     _generation++;
     await _sessionsSub?.cancel();
     await _roomMemberSub?.cancel();
+    // teardown の待ち時間で終了タイムアウトに巻き込まれないよう、先に書き切る。
+    await _flushStreamAudioSave();
     await _teardown(sendLeave: true);
     _micTest = false;
     await _stopMeter();
