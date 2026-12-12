@@ -374,8 +374,17 @@ class RtcEncryptionManager {
   /// OutdatedKeyFilter で参加者ごとに覚えるインデックスの上限。
   static const _maxTsPerParticipant = 256;
 
+  /// OutdatedKeyFilter で覚える送信元（user|device|member）の上限。
+  /// 送信元の deviceId・memberId は相手が自由に決められるので、
+  /// メンバーシップの更新を待たずに、最近使われていないものから忘れる。
+  static const maxTrackedKeySenders = 512;
+
   /// OutdatedKeyFilter: 参加者 → インデックス → 受信時刻。
+  /// 挿入順を最近使った順に保つ（先頭がいちばん古い）。
   final Map<String, Map<int, int>> _tsBuffer = {};
+
+  /// OutdatedKeyFilter が覚えている送信元の数（テスト用）。
+  int get trackedKeySenderCount => _tsBuffer.length;
   final List<RtcReceivedKey> _pending = [];
 
   /// 受け取った鍵（参加者キー → 鍵の一覧）。LiveKit 側の準備が遅れたとき用。
@@ -577,7 +586,12 @@ class RtcEncryptionManager {
   void _onKeyReceived(RtcReceivedKey k) {
     if (!_joined) return;
     final mapKey = '${k.userId}|${k.deviceId}|${k.memberId}';
-    final buf = _tsBuffer.putIfAbsent(mapKey, () => {});
+    // 最近使った送信元を末尾に移し、上限を超えたら先頭（最も古い）から忘れる。
+    final buf = _tsBuffer.remove(mapKey) ?? <int, int>{};
+    _tsBuffer[mapKey] = buf;
+    while (_tsBuffer.length > maxTrackedKeySenders) {
+      _tsBuffer.remove(_tsBuffer.keys.first);
+    }
     final latest = buf[k.index];
     if (latest != null && latest > k.receivedAtMs) return; // 古い鍵
     // 挿入順を新しさの順に保ち、上限を超えたら古いインデックスから忘れる。

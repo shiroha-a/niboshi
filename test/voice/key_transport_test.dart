@@ -615,6 +615,26 @@ void main() {
       });
     });
 
+    test('鍵の送信元の記録は、メンバーシップ更新がなくても上限を超えない', () {
+      fakeAsync((async) {
+        setup(async);
+        mgr.onMembershipsUpdate();
+        fa.flushMicrotasks();
+        const max = RtcEncryptionManager.maxTrackedKeySenders;
+        // メンバーの Bob の鍵を受け取ってから、偽のデバイス ID で大量に送られる。
+        receiveKey('@bob:x', 'B', 0);
+        for (var i = 0; i < max + 50; i++) {
+          receiveKey('@spam:x', 'S$i', 0);
+        }
+        expect(mgr.trackedKeySenderCount, max);
+        // 上限を超えても、メンバーの鍵は引き続き設定される。
+        final before = keys.where((k) => k.userId == '@bob:x').length;
+        receiveKey('@bob:x', 'B', 1);
+        expect(keys.where((k) => k.userId == '@bob:x').length, greaterThan(before));
+        expect(mgr.trackedKeySenderCount, max);
+      });
+    });
+
     test('leave() で受信済みの鍵をすべて捨てる', () async {
       // StreamSubscription.cancel の完了がルートゾーンで通知されるため
       // fakeAsync を使わずに確かめる。
