@@ -5,7 +5,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:livekit_client/livekit_client.dart' as lk;
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
 
@@ -16,11 +15,12 @@ import '../../../app/widgets/mv_card.dart';
 import '../../../core/client_manager.dart';
 import '../../chat/unread_badges.dart';
 import '../audio_settings.dart';
-import '../voice_controller.dart';
 import '../voice_models.dart';
 import '../voice_providers.dart';
+import 'fullscreen_video_view.dart';
 import 'participant_tile.dart';
 import 'video_stream_tile.dart';
+import 'video_view_helpers.dart';
 import 'voice_settings_page.dart';
 import 'zoomable_video_viewport.dart';
 
@@ -111,6 +111,7 @@ class VoiceChannelView extends ConsumerWidget {
             ? _ParticipantGrid(participants: participants, compact: compact)
             : focusedStream != null
             ? _FocusedStreamLayout(
+                roomId: roomId,
                 focused: focusedStream,
                 otherStreams: [
                   for (final s in streams)
@@ -120,6 +121,7 @@ class VoiceChannelView extends ConsumerWidget {
                 compact: compact,
               )
             : _StreamSelectorLayout(
+                roomId: roomId,
                 streams: streams,
                 participants: participants,
                 compact: compact,
@@ -179,44 +181,16 @@ class _ParticipantGrid extends StatelessWidget {
   );
 }
 
-Widget _buildLivekitVideo(VoiceController controller, VoiceVideoStream stream) {
-  final track = controller.videoTrackFor(stream.streamId);
-  if (track == null) {
-    return const Center(
-      child: Icon(Icons.videocam_off_outlined, size: 32, color: MvColors.textDim),
-    );
-  }
-  return lk.VideoTrackRenderer(
-    track,
-    key: ValueKey('${stream.streamId}:${track.sid ?? track.hashCode}'),
-    fit: lk.VideoViewFit.contain,
-    mirrorMode: lk.VideoViewMirrorMode.off,
-  );
-}
-
-Future<void> _openStreamAudioMenu(
-  BuildContext context,
-  VoiceController controller,
-  VoiceVideoStream stream,
-  Offset position,
-) => showStreamAudioVolumePopover(
-  context,
-  stream: stream,
-  position: position,
-  onVolumeChanged: (v) =>
-      unawaited(controller.setStreamAudioVolume(stream.streamId, v)),
-  onMuteChanged: (m) =>
-      unawaited(controller.setStreamAudioMuted(stream.streamId, m)),
-);
-
 /// 状態 A: 配信はあるがメイン未選択（見たい配信を選んで視聴開始する画面）。
 class _StreamSelectorLayout extends ConsumerWidget {
   const _StreamSelectorLayout({
+    required this.roomId,
     required this.streams,
     required this.participants,
     required this.compact,
   });
 
+  final String roomId;
   final List<VoiceVideoStream> streams;
   final List<VoiceParticipant> participants;
   final bool compact;
@@ -227,13 +201,24 @@ class _StreamSelectorLayout extends ConsumerWidget {
     final tileWidth = compact ? 240.0 : 300.0;
     final tileHeight = compact ? 148.0 : 182.0;
 
+    void openFullscreen(VoiceVideoStream stream) {
+      controller.setFocusedStream(stream.streamId);
+      unawaited(
+        openFullscreenVideo(
+          context,
+          roomId: roomId,
+          streamId: stream.streamId,
+        ),
+      );
+    }
+
     return CustomScrollView(
       slivers: [
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
             child: Text(
-              '配信中 (${streams.length}) — クリックして視聴',
+              '配信中 (${streams.length})',
               style: MvText.user.copyWith(color: MvColors.textSoft),
             ),
           ),
@@ -253,11 +238,20 @@ class _StreamSelectorLayout extends ConsumerWidget {
                   child: VideoStreamTile(
                     key: ValueKey(s.streamId),
                     stream: s,
-                    showWatchLabel: true,
-                    videoBuilder: (_) => _buildLivekitVideo(controller, s),
+                    videoBuilder: (_) => buildLivekitVideo(controller, s),
                     onSelect: () => controller.setFocusedStream(s.streamId),
-                    onOpenAudioMenu: (pos) =>
-                        unawaited(_openStreamAudioMenu(context, controller, s, pos)),
+                    onFullscreen: () => openFullscreen(s),
+                    onOpenAudioMenu: (pos) => unawaited(
+                      openStreamAudioMenu(
+                        context,
+                        controller,
+                        s,
+                        pos,
+                        onFullscreenChanged: (value) {
+                          if (value) openFullscreen(s);
+                        },
+                      ),
+                    ),
                     onToggleAudioMute: s.hasAudio
                         ? () => unawaited(
                             controller.setStreamAudioMuted(
@@ -315,12 +309,14 @@ class _StreamSelectorLayout extends ConsumerWidget {
 /// 状態 B: 選択中の配信をメインステージで大きく表示し、未選択の他配信を下部に小画面表示する。
 class _FocusedStreamLayout extends ConsumerStatefulWidget {
   const _FocusedStreamLayout({
+    required this.roomId,
     required this.focused,
     required this.otherStreams,
     required this.participants,
     required this.compact,
   });
 
+  final String roomId;
   final VoiceVideoStream focused;
   final List<VoiceVideoStream> otherStreams;
   final List<VoiceParticipant> participants;
@@ -352,6 +348,17 @@ class _FocusedStreamLayoutState extends ConsumerState<_FocusedStreamLayout> {
     final smallStreamWidth = widget.compact ? 172.0 : 204.0;
     final participantWidth = widget.compact ? 100.0 : 114.0;
 
+    void openFullscreen(VoiceVideoStream stream) {
+      controller.setFocusedStream(stream.streamId);
+      unawaited(
+        openFullscreenVideo(
+          context,
+          roomId: widget.roomId,
+          streamId: stream.streamId,
+        ),
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -372,29 +379,36 @@ class _FocusedStreamLayoutState extends ConsumerState<_FocusedStreamLayout> {
                 children: [
                   GestureDetector(
                     onSecondaryTapDown: (d) => unawaited(
-                      _openStreamAudioMenu(
+                      openStreamAudioMenu(
                         context,
                         controller,
                         focused,
                         d.globalPosition,
+                        onFullscreenChanged: (value) {
+                          if (value) openFullscreen(focused);
+                        },
                       ),
                     ),
                     onLongPressStart: (d) => unawaited(
-                      _openStreamAudioMenu(
+                      openStreamAudioMenu(
                         context,
                         controller,
                         focused,
                         d.globalPosition,
+                        onFullscreenChanged: (value) {
+                          if (value) openFullscreen(focused);
+                        },
                       ),
                     ),
                     child: ZoomableVideoViewport(
                       key: _viewportKey,
                       streamKey: focused.streamId,
                       onZoomChanged: (z) => setState(() => _zoom = z),
-                      child: _buildLivekitVideo(controller, focused),
+                      onDoubleTap: () => openFullscreen(focused),
+                      child: buildLivekitVideo(controller, focused),
                     ),
                   ),
-                  // 上部オーバーレイ: 左（種別・配信者名）と右（ズームリセット・配信ミュート・閉じる）
+                  // 上部オーバーレイ: 左（種別・配信者名）と右（ズームリセット・配信ミュート・フルスクリーン・閉じる）
                   Positioned(
                     left: 12,
                     right: 12,
@@ -504,6 +518,10 @@ class _FocusedStreamLayoutState extends ConsumerState<_FocusedStreamLayout> {
                           ),
                           const SizedBox(width: 8),
                         ],
+                        StreamFullscreenButton(
+                          onPressed: () => openFullscreen(focused),
+                        ),
+                        const SizedBox(width: 8),
                         Tooltip(
                           message: '配信の拡大表示を閉じる',
                           child: Material(
@@ -588,10 +606,19 @@ class _FocusedStreamLayoutState extends ConsumerState<_FocusedStreamLayout> {
                     key: ValueKey('small:${s.streamId}'),
                     stream: s,
                     compact: true,
-                    videoBuilder: (_) => _buildLivekitVideo(controller, s),
+                    videoBuilder: (_) => buildLivekitVideo(controller, s),
                     onSelect: () => controller.setFocusedStream(s.streamId),
-                    onOpenAudioMenu: (pos) =>
-                        unawaited(_openStreamAudioMenu(context, controller, s, pos)),
+                    onOpenAudioMenu: (pos) => unawaited(
+                      openStreamAudioMenu(
+                        context,
+                        controller,
+                        s,
+                        pos,
+                        onFullscreenChanged: (value) {
+                          if (value) openFullscreen(s);
+                        },
+                      ),
+                    ),
                     onToggleAudioMute: s.hasAudio
                         ? () => unawaited(
                             controller.setStreamAudioMuted(

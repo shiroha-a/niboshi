@@ -64,6 +64,8 @@ class ZoomableVideoViewport extends StatefulWidget {
     this.minScale = kMinVideoZoom,
     this.maxScale = kMaxVideoZoom,
     this.onZoomChanged,
+    this.onDoubleTap,
+    this.borderRadius = MvRadius.brXl,
   });
 
   final Widget child;
@@ -73,6 +75,15 @@ class ZoomableVideoViewport extends StatefulWidget {
   final double minScale;
   final double maxScale;
   final ValueChanged<double>? onZoomChanged;
+
+  /// 等倍時のダブルタップ。ズーム中はリセットを優先する。
+  ///
+  /// 未指定なら等倍時のダブルタップでも [ZoomableVideoViewportState.resetZoom]
+  /// を呼ぶ。ズーム中はこのコールバックではなく常にリセットが優先される。
+  final VoidCallback? onDoubleTap;
+
+  /// 映像表示枠の角丸。フルスクリーンでは [BorderRadius.zero] を渡す。
+  final BorderRadius borderRadius;
 
   @override
   State<ZoomableVideoViewport> createState() => ZoomableVideoViewportState();
@@ -115,12 +126,15 @@ class ZoomableVideoViewportState extends State<ZoomableVideoViewport> {
     super.dispose();
   }
 
+  /// 現在の倍率が等倍より大きいか（丸め誤差を除く）。
+  bool get _isZoomed => _scale > widget.minScale + 0.01;
+
   void _onMatrixChanged() {
     if (_suppressNotify) return;
     final next = _controller.value.getMaxScaleOnAxis();
     final atMin = next <= widget.minScale + 1e-3;
     final normalized = atMin ? widget.minScale : next;
-    final wasZoomed = _scale > widget.minScale + 0.01;
+    final wasZoomed = _isZoomed;
     final isZoomed = normalized > widget.minScale + 0.01;
     if ((normalized - _scale).abs() > 0.01 ||
         wasZoomed != isZoomed ||
@@ -199,9 +213,11 @@ class ZoomableVideoViewportState extends State<ZoomableVideoViewport> {
         _reclampOnResize(size);
         return GestureDetector(
           key: _viewportKey,
-          onDoubleTap: resetZoom,
+          onDoubleTap: _isZoomed
+              ? resetZoom
+              : widget.onDoubleTap ?? resetZoom,
           child: ClipRRect(
-            borderRadius: MvRadius.brXl,
+            borderRadius: widget.borderRadius,
             child: ColoredBox(
               color: MvColors.background,
               child: InteractiveViewer(

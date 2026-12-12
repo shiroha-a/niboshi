@@ -230,10 +230,105 @@ void main() {
       expect(m.storage[12], greaterThanOrEqualTo(minTx - 1e-3));
       expect(m.storage[13], greaterThanOrEqualTo(minTy - 1e-3));
     });
+
+    testWidgets('等倍時のダブルタップで onDoubleTap が 1 回だけ呼ばれる', (tester) async {
+      var doubleTaps = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 600,
+              height: 360,
+              child: ZoomableVideoViewport(
+                onDoubleTap: () => doubleTaps++,
+                child: const ColoredBox(color: Colors.black),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final rect = tester.getRect(find.byType(ZoomableVideoViewport));
+      await tester.tapAt(rect.center);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(rect.center);
+      await tester.pumpAndSettle();
+
+      expect(doubleTaps, 1);
+    });
+
+    testWidgets('マウスのダブルクリックでも onDoubleTap が呼ばれる', (tester) async {
+      var doubleTaps = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 600,
+              height: 360,
+              child: ZoomableVideoViewport(
+                onDoubleTap: () => doubleTaps++,
+                child: const ColoredBox(color: Colors.black),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final rect = tester.getRect(find.byType(ZoomableVideoViewport));
+      final pointer = TestPointer(1, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(pointer.hover(rect.center));
+      await tester.sendEventToBinding(
+        pointer.down(rect.center, buttons: kPrimaryMouseButton),
+      );
+      await tester.sendEventToBinding(pointer.up());
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.sendEventToBinding(
+        pointer.down(rect.center, buttons: kPrimaryMouseButton),
+      );
+      await tester.sendEventToBinding(pointer.up());
+      await tester.pumpAndSettle();
+
+      expect(doubleTaps, 1);
+    });
+
+    testWidgets('ズーム中のダブルタップは等倍に戻し、onDoubleTap は呼ばない', (tester) async {
+      final key = GlobalKey<ZoomableVideoViewportState>();
+      var doubleTaps = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 600,
+              height: 360,
+              child: ZoomableVideoViewport(
+                key: key,
+                onDoubleTap: () => doubleTaps++,
+                child: const ColoredBox(color: Colors.black),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final rect = tester.getRect(find.byType(ZoomableVideoViewport));
+      final pointer = TestPointer(1, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(pointer.hover(rect.center));
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, -100)));
+      await tester.pump();
+      expect(key.currentState!.scale, greaterThan(kMinVideoZoom + 0.01));
+
+      await tester.tapAt(rect.center);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(rect.center);
+      await tester.pumpAndSettle();
+
+      expect(key.currentState!.scale, closeTo(kMinVideoZoom, 1e-3));
+      expect(doubleTaps, 0);
+    });
   });
 
   group('VideoStreamTile', () {
-    testWidgets('音声付き画面共有は配信音声ミュートボタンを表示し、カメラは非表示にする', (tester) async {
+    testWidgets('配信音声ミュートボタンを表示し、カード全体のタップで選択できる', (tester) async {
       var selected = 0;
       var mutedToggled = 0;
 
@@ -265,7 +360,6 @@ void main() {
                   height: 160,
                   child: VideoStreamTile(
                     stream: screenWithAudio,
-                    showWatchLabel: true,
                     videoBuilder: (_) => const ColoredBox(color: Colors.blue),
                     onSelect: () => selected++,
                     onToggleAudioMute: () => mutedToggled++,
@@ -288,22 +382,68 @@ void main() {
 
       expect(find.text('画面共有'), findsOneWidget);
       expect(find.text('カメラ'), findsOneWidget);
-      expect(find.text('視聴する'), findsOneWidget);
+      expect(find.text('視聴する'), findsNothing);
       expect(find.byType(StreamAudioMuteButton), findsOneWidget);
+      expect(find.byType(StreamFullscreenButton), findsNothing);
 
       await tester.tap(find.byType(StreamAudioMuteButton));
       await tester.pump();
       expect(mutedToggled, 1);
       expect(selected, 0);
 
-      await tester.tap(find.text('視聴する'));
+      // 「視聴する」ピルを廃止してもカード全体のタップで選択できる。
+      await tester.tap(find.text('Alice'));
       await tester.pump();
       expect(selected, 1);
     });
 
-    testWidgets('右クリックで配信音量ポップオーバーが開き、音量変更・100% リセット・ミュートができる', (tester) async {
+    testWidgets('onFullscreen を渡すと音声なしの配信でもフルスクリーンボタンが表示され、選択は呼ばれない', (
+      tester,
+    ) async {
+      var fullscreenTaps = 0;
+      var selected = 0;
+
+      const cameraNoAudio = VoiceVideoStream(
+        streamId: '@bob:example.org|DEV2|camera',
+        userId: '@bob:example.org',
+        deviceId: 'DEV2',
+        displayName: 'Bob',
+        source: VoiceVideoSource.camera,
+        hasAudio: false,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 260,
+              height: 160,
+              child: VideoStreamTile(
+                stream: cameraNoAudio,
+                videoBuilder: (_) => const ColoredBox(color: Colors.green),
+                onSelect: () => selected++,
+                onFullscreen: () => fullscreenTaps++,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.byType(StreamFullscreenButton), findsOneWidget);
+      expect(find.byType(StreamAudioMuteButton), findsNothing);
+
+      await tester.tap(find.byType(StreamFullscreenButton));
+      await tester.pump();
+      expect(fullscreenTaps, 1);
+      expect(selected, 0);
+    });
+
+    testWidgets('右クリックで配信音量ポップオーバーが開き、音量変更・100% リセット・ミュート・フルスクリーンができる', (
+      tester,
+    ) async {
       double? lastVolume;
       bool? lastMuted;
+      bool? lastFullscreen;
 
       const screenWithAudio = VoiceVideoStream(
         streamId: '@alice:example.org|DEV1|screenShare',
@@ -342,6 +482,7 @@ void main() {
                         position: pos,
                         onVolumeChanged: (v) => lastVolume = v,
                         onMuteChanged: (m) => lastMuted = m,
+                        onFullscreenChanged: (v) => lastFullscreen = v,
                       ),
                     ),
                   ),
@@ -359,6 +500,7 @@ void main() {
                         position: pos,
                         onVolumeChanged: (_) {},
                         onMuteChanged: (_) {},
+                        onFullscreenChanged: (_) {},
                       ),
                     ),
                   ),
@@ -379,6 +521,7 @@ void main() {
       expect(find.text('Alice — 配信音量'), findsOneWidget);
       expect(find.text('150%'), findsOneWidget);
       expect(find.text('この配信の音声だけミュート'), findsOneWidget);
+      expect(find.text('フルスクリーン'), findsOneWidget);
 
       // 100% リセットをタップ
       await tester.tap(find.text('100%'));
@@ -389,6 +532,12 @@ void main() {
       await tester.tap(find.text('この配信の音声だけミュート'));
       await tester.pump();
       expect(lastMuted, isTrue);
+
+      // フルスクリーンチェックボックスを ON → ダイアログが閉じてコールバック
+      await tester.tap(find.text('フルスクリーン'));
+      await tester.pumpAndSettle();
+      expect(lastFullscreen, isTrue);
+      expect(find.text('Alice — 配信音量'), findsNothing);
 
       // ダイアログを閉じて音声なしカメラを右クリック
       await tester.tapAt(const Offset(5, 5));
@@ -401,6 +550,67 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Bob — 配信音量'), findsOneWidget);
       expect(find.textContaining('独立した音声トラックがありません'), findsOneWidget);
+      // 音声トラックがなくてもフルスクリーンのチェックは出す。
+      expect(find.text('フルスクリーン'), findsOneWidget);
+      expect(find.text('この配信の音声だけミュート'), findsNothing);
+    });
+
+    testWidgets('フルスクリーン中に開いたメニューはチェック済みで、外すと false が届く', (
+      tester,
+    ) async {
+      bool? lastFullscreen;
+
+      const cameraNoAudio = VoiceVideoStream(
+        streamId: '@bob:example.org|DEV2|camera',
+        userId: '@bob:example.org',
+        deviceId: 'DEV2',
+        displayName: 'Bob',
+        source: VoiceVideoSource.camera,
+        hasAudio: false,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: SizedBox(
+                  width: 260,
+                  height: 160,
+                  child: VideoStreamTile(
+                    stream: cameraNoAudio,
+                    videoBuilder: (_) => const ColoredBox(color: Colors.green),
+                    onSelect: () {},
+                    onOpenAudioMenu: (pos) => showStreamAudioVolumePopover(
+                      context,
+                      stream: cameraNoAudio,
+                      position: pos,
+                      onVolumeChanged: (_) {},
+                      onMuteChanged: (_) {},
+                      isFullscreen: true,
+                      onFullscreenChanged: (v) => lastFullscreen = v,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tapAt(
+        tester.getCenter(find.text('Bob')),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+
+      final checkbox = tester.widget<Checkbox>(find.byType(Checkbox));
+      expect(checkbox.value, isTrue);
+
+      await tester.tap(find.text('フルスクリーン'));
+      await tester.pumpAndSettle();
+      expect(lastFullscreen, isFalse);
+      expect(find.text('フルスクリーン'), findsNothing);
     });
   });
 

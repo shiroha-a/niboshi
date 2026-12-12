@@ -1,5 +1,6 @@
 // ビデオ配信（画面共有・カメラ）のサムネイル／小画面カードとオーバーレイ操作ボタン。
-// 右クリック（モバイルは長押し）で配信音声の音量・ミュート調整ポップオーバーを開く。
+// 右クリック（モバイルは長押し）で配信音声の音量・ミュート・フルスクリーンの
+// ポップオーバーを開く。一覧カードのタップは拡大表示への選択に使う。
 
 import 'dart:math' as math;
 
@@ -17,8 +18,8 @@ class VideoStreamTile extends StatelessWidget {
     required this.onSelect,
     this.onToggleAudioMute,
     this.onOpenAudioMenu,
+    this.onFullscreen,
     this.compact = false,
-    this.showWatchLabel = false,
   });
 
   final VoiceVideoStream stream;
@@ -26,8 +27,10 @@ class VideoStreamTile extends StatelessWidget {
   final VoidCallback onSelect;
   final VoidCallback? onToggleAudioMute;
   final ValueChanged<Offset>? onOpenAudioMenu;
+
+  /// 右上のフルスクリーンボタンを押したときの動作。null ならボタンを出さない。
+  final VoidCallback? onFullscreen;
   final bool compact;
-  final bool showWatchLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -68,67 +71,58 @@ class VideoStreamTile extends StatelessWidget {
                 ),
               ),
             ),
-            // 右上: 配信音声ミュートボタン（画面共有の独立音声がある場合のみ）
-            if (stream.hasAudio && onToggleAudioMute != null)
+            // 右上: 配信音声ミュート・フルスクリーン（音声なしでもフルスクリーンは出す）
+            if ((stream.hasAudio && onToggleAudioMute != null) ||
+                onFullscreen != null)
               Positioned(
                 right: 8,
                 top: 8,
-                child: StreamAudioMuteButton(
-                  muted: stream.isAudioMuted,
-                  compact: compact,
-                  onPressed: onToggleAudioMute!,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (stream.hasAudio && onToggleAudioMute != null)
+                      StreamAudioMuteButton(
+                        muted: stream.isAudioMuted,
+                        compact: compact,
+                        onPressed: onToggleAudioMute!,
+                      ),
+                    if (onFullscreen != null) ...[
+                      if (stream.hasAudio && onToggleAudioMute != null)
+                        const SizedBox(width: 6),
+                      StreamFullscreenButton(
+                        compact: compact,
+                        onPressed: onFullscreen!,
+                      ),
+                    ],
+                  ],
                 ),
               ),
-            // 下部: 配信者名と「視聴する」ピル
+            // 下部: 配信者名
             Positioned(
               left: 8,
               right: 8,
               bottom: 8,
-              child: Row(
-                children: [
-                  Flexible(
-                    child: Container(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: compact ? 8 : 10,
-                        vertical: compact ? 2 : 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: MvColors.background.withValues(alpha: 0.86),
-                        borderRadius: MvRadius.brPill,
-                      ),
-                      child: Text(
-                        stream.displayName,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: compact ? 11 : 12,
-                          fontWeight: FontWeight.w700,
-                          color: MvColors.text,
-                        ),
-                      ),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: compact ? 8 : 10,
+                    vertical: compact ? 2 : 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: MvColors.background.withValues(alpha: 0.86),
+                    borderRadius: MvRadius.brPill,
+                  ),
+                  child: Text(
+                    stream.displayName,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: compact ? 11 : 12,
+                      fontWeight: FontWeight.w700,
+                      color: MvColors.text,
                     ),
                   ),
-                  if (showWatchLabel) ...[
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: const BoxDecoration(
-                        gradient: MvColors.accentGradient,
-                        borderRadius: MvRadius.brPill,
-                      ),
-                      child: const Text(
-                        '視聴する',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          color: MvColors.onAccent,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
+                ),
               ),
             ),
           ],
@@ -195,13 +189,68 @@ class StreamAudioMuteButton extends StatelessWidget {
   }
 }
 
+/// 配信をフルスクリーンで表示する丸ボタン。
+///
+/// フルスクリーン表示中は [fullscreen] を true にして終了アイコンを出す。
+class StreamFullscreenButton extends StatelessWidget {
+  const StreamFullscreenButton({
+    super.key,
+    required this.onPressed,
+    this.fullscreen = false,
+    this.compact = false,
+  });
+
+  final VoidCallback onPressed;
+  final bool fullscreen;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final size = compact ? 32.0 : 36.0;
+    final label = fullscreen ? 'フルスクリーンを終了' : 'フルスクリーンで表示';
+    return Semantics(
+      button: true,
+      toggled: fullscreen,
+      label: label,
+      child: Tooltip(
+        message: label,
+        child: Material(
+          color: MvColors.background.withValues(alpha: 0.84),
+          shape: const CircleBorder(
+            side: BorderSide(color: MvColors.borderStrong),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onPressed,
+            child: SizedBox(
+              width: size,
+              height: size,
+              child: Icon(
+                fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
+                size: compact ? 16 : 18,
+                color: MvColors.text,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// 配信音声の音量（0〜200%）とローカルミュートを調整するポップオーバーを表示する。
+///
+/// [isFullscreen] はポップオーバーを開いた時点でフルスクリーン表示中かどうか。
+/// チェックを変更するとダイアログを閉じ、次のフレームで [onFullscreenChanged] を
+/// 呼ぶ（フルスクリーンのルートを二重に pop しないため）。
 Future<void> showStreamAudioVolumePopover(
   BuildContext context, {
   required VoiceVideoStream stream,
   required Offset position,
   required ValueChanged<double> onVolumeChanged,
   required ValueChanged<bool> onMuteChanged,
+  bool isFullscreen = false,
+  ValueChanged<bool>? onFullscreenChanged,
 }) {
   return showDialog<void>(
     context: context,
@@ -212,13 +261,16 @@ Future<void> showStreamAudioVolumePopover(
         children: [
           Positioned(
             left: position.dx.clamp(8.0, math.max(8.0, size.width - 276)),
-            top: position.dy.clamp(8.0, math.max(8.0, size.height - 190)),
+            // 音量スライダー＋ミュート＋フルスクリーンのチェックボックスが収まる高さ。
+            top: position.dy.clamp(8.0, math.max(8.0, size.height - 250)),
             child: Material(
               color: Colors.transparent,
               child: _StreamVolumePopover(
                 stream: stream,
                 onVolumeChanged: onVolumeChanged,
                 onMuteChanged: onMuteChanged,
+                isFullscreen: isFullscreen,
+                onFullscreenChanged: onFullscreenChanged,
               ),
             ),
           ),
@@ -233,11 +285,15 @@ class _StreamVolumePopover extends StatefulWidget {
     required this.stream,
     required this.onVolumeChanged,
     required this.onMuteChanged,
+    required this.isFullscreen,
+    required this.onFullscreenChanged,
   });
 
   final VoiceVideoStream stream;
   final ValueChanged<double> onVolumeChanged;
   final ValueChanged<bool> onMuteChanged;
+  final bool isFullscreen;
+  final ValueChanged<bool>? onFullscreenChanged;
 
   @override
   State<_StreamVolumePopover> createState() => _StreamVolumePopoverState();
@@ -358,6 +414,26 @@ class _StreamVolumePopoverState extends State<_StreamVolumePopover> {
                 ),
               ),
             ],
+            if (widget.onFullscreenChanged != null)
+              CheckboxListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: widget.isFullscreen,
+                onChanged: (v) {
+                  final next = v ?? false;
+                  final callback = widget.onFullscreenChanged;
+                  // このダイアログだけを閉じ、フルスクリーン側の pop と競合させない。
+                  Navigator.of(context).pop();
+                  WidgetsBinding.instance.addPostFrameCallback(
+                    (_) => callback?.call(next),
+                  );
+                },
+                title: const Text(
+                  'フルスクリーン',
+                  style: TextStyle(fontSize: 12.5),
+                ),
+              ),
           ],
         ),
       ),
