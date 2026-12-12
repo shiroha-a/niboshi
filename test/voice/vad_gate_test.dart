@@ -59,6 +59,22 @@ void main() {
     });
   });
 
+  group('meterStalled', () {
+    test('まだ 1 フレームも届いていなければ途絶えとはみなさない', () {
+      expect(meterStalled(lastFrameMs: null, nowMs: 100000), isFalse);
+    });
+
+    test('最後のフレームからタイムアウト以上空いたら途絶え', () {
+      expect(meterStalled(lastFrameMs: 1000, nowMs: 1000 + kMeterStallTimeoutMs - 1), isFalse);
+      expect(meterStalled(lastFrameMs: 1000, nowMs: 1000 + kMeterStallTimeoutMs), isTrue);
+    });
+
+    test('タイムアウトを指定できる', () {
+      expect(meterStalled(lastFrameMs: 0, nowMs: 499, timeoutMs: 500), isFalse);
+      expect(meterStalled(lastFrameMs: 0, nowMs: 500, timeoutMs: 500), isTrue);
+    });
+  });
+
   group('レベル計算', () {
     Uint8List pcm16(List<int> samples) {
       final b = ByteData(samples.length * 2);

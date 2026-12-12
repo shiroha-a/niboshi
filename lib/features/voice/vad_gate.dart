@@ -48,6 +48,18 @@ class VadGate {
   }
 }
 
+/// 入力レベルのフレームがこれ以上届かなければ、メーターが止まったとみなす（ms）。
+const int kMeterStallTimeoutMs = 1500;
+
+/// 一度届いた入力レベルのフレームが [timeoutMs] 以上途絶えているか。
+/// まだ 1 つも届いていなければ（[lastFrameMs] が null）false。
+bool meterStalled({
+  required int? lastFrameMs,
+  required int nowMs,
+  int timeoutMs = kMeterStallTimeoutMs,
+}) =>
+    lastFrameMs != null && nowMs - lastFrameMs >= timeoutMs;
+
 /// 無音として扱う下限（dBFS）。
 const double kSilenceDb = -100;
 
