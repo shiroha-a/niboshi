@@ -10,6 +10,7 @@ import 'package:matrix/matrix.dart';
 
 import '../../app/navigation.dart';
 import '../../app/theme.dart';
+import '../../core/client_manager.dart';
 import '../../core/logging.dart';
 import 'composer.dart';
 import 'message_grouping.dart';
@@ -19,9 +20,12 @@ import 'timeline_controller.dart';
 /// スレッドの過去の返信（サーバーから取得したもの）。
 final threadHistoryProvider = FutureProvider.autoDispose
     .family<List<Event>, ({String roomId, String rootId})>((ref, key) async {
-  final data = await ref.watch(timelineProvider(key.roomId).future);
-  final room = data.room;
-  final client = room.client;
+  // timelineProvider を watch すると、タイムラインが更新されるたびに作り直されて
+  // /relations を取り直してしまう。ルームはクライアントから直接引く
+  // （新しい返信は ThreadPanel 側で TimelineData.threadReplies から合流させる）。
+  final client = ref.watch(clientProvider);
+  final room = client.getRoomById(RoomId(key.roomId));
+  if (room == null) throw StateError('ルームが見つかりません: ${key.roomId}');
   final result = <Event>[];
   String? from;
   // 1 スレッドあたり最大 5 ページ（250 件）まで。
@@ -111,12 +115,13 @@ class ThreadPanel extends ConsumerWidget {
           child: ListView(
             padding: const EdgeInsets.symmetric(vertical: 8),
             children: [
-              FutureBuilder<Event?>(
-                future: timeline.getEventById(EventId(rootId)),
-                builder: (context, snap) => snap.data == null
+              TimelineEventBuilder(
+                timeline: timeline,
+                eventId: EventId(rootId),
+                builder: (context, root) => root == null
                     ? const SizedBox(height: 40)
                     : MessageTile(
-                        event: snap.data!,
+                        event: root,
                         timeline: timeline,
                         isGroupStart: true,
                         threadRootId: rootId,

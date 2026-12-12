@@ -99,10 +99,18 @@ class TimelineNotifier extends AsyncNotifier<TimelineData> {
     final room = client.getRoomById(RoomId(roomId));
     if (room == null) throw StateError('ルームが見つかりません: $roomId');
 
+    // await の間に破棄・再構築されたかを確かめるため、この build の Ref を持っておく。
+    final buildRef = ref;
     final timeline = await room.getTimeline(onUpdate: _scheduleUpdate);
+    if (!buildRef.mounted) {
+      timeline.cancelSubscriptions();
+      throw StateError('タイムラインは破棄されました: $roomId');
+    }
     _timeline = timeline;
     ref.onDispose(() {
       _debounce?.cancel();
+      _debounce = null;
+      if (identical(_timeline, timeline)) _timeline = null;
       timeline.cancelSubscriptions();
     });
     // 暗号化されていて復号できないイベントの鍵を要求しておく。
@@ -132,7 +140,8 @@ class TimelineNotifier extends AsyncNotifier<TimelineData> {
 
   void _emit() {
     final t = _timeline;
-    if (t == null) return;
+    // 破棄後（読み込み完了や更新通知が遅れて届いた場合）は state を触らない。
+    if (t == null || !ref.mounted) return;
     state = AsyncData(TimelineData(
       timeline: t,
       version: ++_version,
