@@ -35,14 +35,60 @@ class _CallTaskHandler extends TaskHandler {
   void onNotificationPressed() => FlutterForegroundTask.launchApp();
 }
 
+/// フォアグラウンドサービスの開始・更新・停止。テストで差し替えられるよう分離している。
+abstract interface class CallServiceBackend {
+  Future<ServiceRequestResult> start({required String text, required List<NotificationButton> buttons});
+
+  Future<ServiceRequestResult> update({required String text, required List<NotificationButton> buttons});
+
+  Future<ServiceRequestResult> stop();
+}
+
+class _ForegroundTaskBackend implements CallServiceBackend {
+  const _ForegroundTaskBackend();
+
+  @override
+  Future<ServiceRequestResult> start({required String text, required List<NotificationButton> buttons}) =>
+      FlutterForegroundTask.startService(
+        serviceId: 4143,
+        serviceTypes: [ForegroundServiceTypes.microphone],
+        notificationTitle: '通話中',
+        notificationText: text,
+        notificationButtons: buttons,
+        callback: callServiceEntryPoint,
+      );
+
+  @override
+  Future<ServiceRequestResult> update({required String text, required List<NotificationButton> buttons}) =>
+      FlutterForegroundTask.updateService(
+        notificationTitle: '通話中',
+        notificationText: text,
+        notificationButtons: buttons,
+      );
+
+  @override
+  Future<ServiceRequestResult> stop() => FlutterForegroundTask.stopService();
+}
+
 class AndroidCallService {
-  AndroidCallService({required this.onToggleMute, required this.onDisconnect});
+  AndroidCallService({
+    required this.onToggleMute,
+    required this.onDisconnect,
+    this.backend = const _ForegroundTaskBackend(),
+  });
 
   final void Function() onToggleMute;
   final void Function() onDisconnect;
+  final CallServiceBackend backend;
 
   bool _running = false;
   String? _lastText;
+
+  /// 開始待ち（最大 5 秒）中に次の状態変化が来ても二重開始しないよう、操作を直列化する。
+  Future<void> _queue = Future.value();
+
+  /// サービスが動いているとみなしているか（テスト用）。
+  bool get isRunning => _running;
 
   static void initBeforeRun() => FlutterForegroundTask.initCommunicationPort();
 
@@ -80,43 +126,72 @@ class AndroidCallService {
   ];
 
   /// 通話の状態に合わせてサービスを開始・更新・停止する。
-  Future<void> update({required bool inCall, required bool muted, String? roomName}) async {
+  Future<void> update({required bool inCall, required bool muted, String? roomName}) =>
+      _enqueue(() => _apply(inCall: inCall, muted: muted, roomName: roomName));
+
+  Future<void> _enqueue(Future<void> Function() op) => _queue = _queue.then((_) => op());
+
+  Future<void> _apply({required bool inCall, required bool muted, String? roomName, bool retry = true}) async {
     try {
       if (!inCall) {
-        if (_running) {
-          _running = false;
-          _lastText = null;
-          await FlutterForegroundTask.stopService();
-        }
+        if (_running) await _stop();
         return;
       }
       final text = muted ? '#${roomName ?? ''}（ミュート中）' : '#${roomName ?? ''}';
       if (!_running) {
-        _running = true;
+        final result = await backend.start(text: text, buttons: _buttons(muted));
+        if (result is ServiceRequestFailure) {
+          if (result.error is! ServiceAlreadyStartedException) {
+            // 失敗時は停止扱いのままにし、次の状態変化で開始を再試行する。
+            _log.warning('フォアグラウンドサービスの開始に失敗', result.error);
+            return;
+          }
+          // 前回タイムアウト扱いだった開始が遅れて完了していた等。稼働中として通知だけ更新する。
+          _running = true;
+          _lastText = null;
+        } else {
+          _running = true;
+          _lastText = text;
+        }
+      }
+      if (text != _lastText) {
+        final result = await backend.update(text: text, buttons: _buttons(muted));
+        if (result is ServiceRequestFailure) {
+          _log.warning('フォアグラウンドサービスの更新に失敗', result.error);
+          _lastText = null;
+          // サービスが既に止まっていれば開始からやり直す。それ以外は次回更新を再試行する。
+          if (result.error is ServiceNotStartedException) {
+            _running = false;
+            if (retry) await _apply(inCall: inCall, muted: muted, roomName: roomName, retry: false);
+          }
+          return;
+        }
         _lastText = text;
-        await FlutterForegroundTask.startService(
-          serviceId: 4143,
-          serviceTypes: [ForegroundServiceTypes.microphone],
-          notificationTitle: '通話中',
-          notificationText: text,
-          notificationButtons: _buttons(muted),
-          callback: callServiceEntryPoint,
-        );
-      } else if (text != _lastText) {
-        _lastText = text;
-        await FlutterForegroundTask.updateService(
-          notificationTitle: '通話中',
-          notificationText: text,
-          notificationButtons: _buttons(muted),
-        );
       }
     } on Object catch (e, s) {
       _log.warning('フォアグラウンドサービスの操作に失敗', e, s);
     }
   }
 
+  Future<void> _stop() async {
+    final result = await backend.stop();
+    _lastText = null;
+    if (result is ServiceRequestFailure && result.error is! ServiceNotStartedException) {
+      // まだ動いている可能性があるので稼働扱いのままにし、次回の停止で再試行する。
+      _log.warning('フォアグラウンドサービスの停止に失敗', result.error);
+      return;
+    }
+    _running = false;
+  }
+
   Future<void> dispose() async {
     FlutterForegroundTask.removeTaskDataCallback(_onData);
-    if (_running) await FlutterForegroundTask.stopService();
+    await _enqueue(() async {
+      try {
+        if (_running) await _stop();
+      } on Object catch (e, s) {
+        _log.warning('フォアグラウンドサービスの停止に失敗', e, s);
+      }
+    });
   }
 }
