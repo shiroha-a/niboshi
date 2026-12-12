@@ -82,6 +82,10 @@ class AndroidCallService {
   final CallServiceBackend backend;
 
   bool _running = false;
+
+  /// 開始に失敗したが、実際には起動している可能性がある（タイムアウトなど）。
+  /// 通話を抜けるときは念のため停止を呼ぶ。
+  bool _maybeRunning = false;
   String? _lastText;
 
   /// 開始待ち（最大 5 秒）中に次の状態変化が来ても二重開始しないよう、操作を直列化する。
@@ -134,7 +138,7 @@ class AndroidCallService {
   Future<void> _apply({required bool inCall, required bool muted, String? roomName, bool retry = true}) async {
     try {
       if (!inCall) {
-        if (_running) await _stop();
+        if (_running || _maybeRunning) await _stop();
         return;
       }
       final text = muted ? '#${roomName ?? ''}（ミュート中）' : '#${roomName ?? ''}';
@@ -143,7 +147,9 @@ class AndroidCallService {
         if (result is ServiceRequestFailure) {
           if (result.error is! ServiceAlreadyStartedException) {
             // 失敗時は停止扱いのままにし、次の状態変化で開始を再試行する。
+            // タイムアウトでは遅れて起動することがあるので、抜けるときは停止を呼ぶ。
             _log.warning('フォアグラウンドサービスの開始に失敗', result.error);
+            _maybeRunning = true;
             return;
           }
           // 前回タイムアウト扱いだった開始が遅れて完了していた等。稼働中として通知だけ更新する。
@@ -182,13 +188,14 @@ class AndroidCallService {
       return;
     }
     _running = false;
+    _maybeRunning = false;
   }
 
   Future<void> dispose() async {
     FlutterForegroundTask.removeTaskDataCallback(_onData);
     await _enqueue(() async {
       try {
-        if (_running) await _stop();
+        if (_running || _maybeRunning) await _stop();
       } on Object catch (e, s) {
         _log.warning('フォアグラウンドサービスの停止に失敗', e, s);
       }

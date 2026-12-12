@@ -59,13 +59,24 @@ void main() {
     expect(service.isRunning, isTrue);
   });
 
-  test('開始失敗後に通話を抜けても停止を呼ばない', () async {
+  test('開始失敗後に通話を抜けると、遅れて起動した場合に備えて停止を呼ぶ', () async {
+    backend.startResults.add(ServiceRequestFailure(error: ServiceTimeoutException()));
+
+    await service.update(inCall: true, muted: false, roomName: 'a');
+    expect(service.isRunning, isFalse);
+    await service.update(inCall: false, muted: false);
+    await service.dispose();
+    expect(backend.calls, ['start', 'stop']);
+  });
+
+  test('開始失敗のあと停止できたら、以後は停止を呼ばない', () async {
     backend.startResults.add(ServiceRequestFailure(error: Exception('denied')));
 
     await service.update(inCall: true, muted: false, roomName: 'a');
     await service.update(inCall: false, muted: false);
+    await service.update(inCall: false, muted: false);
     await service.dispose();
-    expect(backend.calls, ['start']);
+    expect(backend.calls, ['start', 'stop']);
   });
 
   test('再試行時に既に起動済みなら稼働扱いにして通知を更新する', () async {
