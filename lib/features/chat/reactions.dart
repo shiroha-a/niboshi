@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
 
 import '../../app/theme.dart';
+import '../../app/ui_action.dart';
 
 class ReactionGroup {
   ReactionGroup(this.key);
@@ -79,7 +80,9 @@ class ReactionChips extends StatelessWidget {
               label: g.key,
               count: g.count,
               mine: g.mine != null,
-              onTap: () => unawaited(toggleReaction(event, timeline, g.key)),
+              onTap: () => unawaited(runUiAction(
+                  context, () => toggleReaction(event, timeline, g.key),
+                  errorMessage: 'リアクションを送れませんでした')),
             ),
           ),
         if (groups.isNotEmpty && event.room.canSendEvent(EventTypes.Reaction))

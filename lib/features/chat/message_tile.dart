@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/responsive.dart';
 import '../../app/theme.dart';
+import '../../app/ui_action.dart';
 import '../../app/widgets/mv_avatar.dart';
 import '../../app/widgets/mv_card.dart';
 import 'attachments.dart';
@@ -454,11 +455,13 @@ class _SendError extends StatelessWidget {
           style: TextStyle(color: MvColors.danger, fontSize: 12),
         ),
         TextButton(
-          onPressed: () => unawaited(event.sendAgain()),
+          onPressed: () => unawaited(runUiAction(context, () => event.sendAgain(),
+              errorMessage: '再送できませんでした')),
           child: const Text('再送'),
         ),
         TextButton(
-          onPressed: () => unawaited(event.cancelSend()),
+          onPressed: () => unawaited(runUiAction(context, () => event.cancelSend(),
+              errorMessage: '破棄できませんでした')),
           child: const Text('破棄'),
         ),
       ],

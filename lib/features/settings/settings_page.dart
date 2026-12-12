@@ -9,6 +9,7 @@ import 'package:matrix/matrix.dart';
 import '../../app/app.dart';
 import '../../app/session_reset.dart';
 import '../../app/theme.dart';
+import '../../app/ui_action.dart';
 import '../../app/widgets/mv_avatar.dart';
 import '../../app/widgets/mv_card.dart';
 import '../../core/app_config.dart';
@@ -225,14 +226,14 @@ class _AccountSectionState extends ConsumerState<_AccountSection> {
                 Expanded(child: TextField(controller: _name)),
                 const SizedBox(width: 10),
                 FilledButton(
-                  onPressed: () async {
+                  onPressed: () => unawaited(runUiAction(context, () async {
                     await client.setProfileField(UserId(client.userID!), 'displayname', {
                       'displayname': _name.text.trim(),
                     });
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('変更しました')));
                     }
-                  },
+                  }, errorMessage: '表示名を変更できませんでした')),
                   child: const Text('保存'),
                 ),
               ],
@@ -341,13 +342,13 @@ class _SecuritySection extends ConsumerWidget {
             trailing: d.verified || d.deviceId == client.deviceID
                 ? null
                 : TextButton(
-                    onPressed: () async {
+                    onPressed: () => unawaited(runUiAction(context, () async {
                       final v = await d.startVerification();
                       if (context.mounted) {
                         final ok = await showVerificationDialog(context, v);
                         if (ok) ref.invalidate(cryptoSetupInfoProvider);
                       }
-                    },
+                    }, errorMessage: '検証を開始できませんでした')),
                     child: const Text('検証'),
                   ),
           ),

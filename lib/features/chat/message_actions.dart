@@ -10,6 +10,7 @@ import 'package:matrix/matrix.dart';
 
 import '../../app/navigation.dart';
 import '../../app/theme.dart';
+import '../../app/ui_action.dart';
 import 'composer_state.dart';
 import 'reactions.dart';
 
@@ -40,17 +41,22 @@ class MessageActionsHandler {
   void edit() => ref.read(composerTargetProvider(_key).notifier).edit(event);
   void openThread() => ref.read(navProvider.notifier).openThread(event.eventId);
 
-  Future<void> react(BuildContext context) async {
-    final emoji = await pickEmoji(context);
-    if (emoji != null) await toggleReaction(event, timeline, emoji);
-  }
+  Future<void> react(BuildContext context) => runUiAction(context, () async {
+        final emoji = await pickEmoji(context);
+        if (emoji != null) await toggleReaction(event, timeline, emoji);
+      }, errorMessage: 'リアクションを送れませんでした');
 
-  Future<void> quickReact(String emoji) => toggleReaction(event, timeline, emoji);
+  Future<void> quickReact(BuildContext context, String emoji) => runUiAction(
+      context, () => toggleReaction(event, timeline, emoji),
+      errorMessage: 'リアクションを送れませんでした');
 
   Future<void> copyText() =>
       Clipboard.setData(ClipboardData(text: event.getDisplayEvent(timeline).body));
 
-  Future<void> delete(BuildContext context) async {
+  Future<void> delete(BuildContext context) =>
+      runUiAction(context, () => _confirmAndDelete(context), errorMessage: 'メッセージを削除できませんでした');
+
+  Future<void> _confirmAndDelete(BuildContext context) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -134,7 +140,10 @@ Future<void> showMessageActionSheet(BuildContext context, MessageActionsHandler 
                   for (final e in quickReactions)
                     InkWell(
                       customBorder: const CircleBorder(),
-                      onTap: () => run(() => a.quickReact(e)),
+                      onTap: () {
+                        Navigator.pop(context);
+                        unawaited(a.quickReact(context, e));
+                      },
                       child: CircleAvatar(
                         radius: 22,
                         backgroundColor: MvColors.input,

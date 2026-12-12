@@ -8,6 +8,7 @@ import 'package:matrix/matrix.dart';
 
 import '../../app/navigation.dart';
 import '../../app/theme.dart';
+import '../../app/ui_action.dart';
 import '../../app/widgets/mv_avatar.dart';
 import '../../app/widgets/mv_card.dart';
 import '../../core/client_manager.dart';
@@ -117,8 +118,12 @@ class _SpaceHeader extends ConsumerWidget {
               );
             }
           case 'leave':
-            await space.leave();
-            ref.read(navProvider.notifier).selectSpace(null);
+            // 退出するとこのヘッダーは破棄されるので、ref は await の前に読んでおく。
+            final nav = ref.read(navProvider.notifier);
+            await runUiAction(context, () async {
+              await space.leave();
+              nav.selectSpace(null);
+            }, errorMessage: 'スペースから退出できませんでした');
         }
       },
       itemBuilder: (_) => [
@@ -218,13 +223,21 @@ class _CategorySectionState extends ConsumerState<_CategorySection> {
   }
 }
 
-Future<void> _openOrJoin(WidgetRef ref, ChannelEntry ch, {MainView view = MainView.chat}) async {
+/// 未参加なら参加してから開く。参加できなければスナックバーで知らせて false を返す。
+Future<bool> _openOrJoin(BuildContext context, WidgetRef ref, ChannelEntry ch,
+    {MainView view = MainView.chat}) async {
   final client = ref.read(clientProvider);
-  if (!ch.joined) {
-    await client.joinRoom(ch.roomId);
-    await client.waitForRoomInSync(RoomId(ch.roomId), join: true);
-  }
-  ref.read(navProvider.notifier).openRoom(ch.roomId, view: view);
+  final nav = ref.read(navProvider.notifier);
+  var ok = false;
+  await runUiAction(context, () async {
+    if (!ch.joined) {
+      await client.joinRoom(ch.roomId);
+      await client.waitForRoomInSync(RoomId(ch.roomId), join: true);
+    }
+    nav.openRoom(ch.roomId, view: view);
+    ok = true;
+  }, errorMessage: 'チャンネルに参加できませんでした');
+  return ok;
 }
 
 class _TextChannelTile extends ConsumerWidget {
@@ -246,7 +259,7 @@ class _TextChannelTile extends ConsumerWidget {
     return _SidebarTile(
       selected: selected,
       onTap: () async {
-        await _openOrJoin(ref, entry);
+        if (!await _openOrJoin(context, ref, entry)) return;
         onNavigate?.call();
       },
       leading: Text('#',
@@ -283,7 +296,8 @@ class VoiceChannelTile extends ConsumerWidget {
     final header = _SidebarTile(
       selected: false,
       onTap: () async {
-        await _openOrJoin(ref, entry, view: MainView.voice);
+        if (!await _openOrJoin(context, ref, entry, view: MainView.voice)) return;
+        if (!context.mounted) return;
         final room = ref.read(clientProvider).getRoomById(RoomId(entry.roomId));
         if (room != null && !inThis) {
           unawaited(ref.read(voiceControllerProvider).join(room));

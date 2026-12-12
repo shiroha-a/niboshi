@@ -9,6 +9,7 @@ import 'package:matrix/matrix.dart';
 import '../../app/navigation.dart';
 import '../../app/responsive.dart';
 import '../../app/theme.dart';
+import '../../app/ui_action.dart';
 import '../../app/widgets/mv_card.dart';
 import '../../core/client_manager.dart';
 import '../spaces/space_tree.dart';
@@ -387,14 +388,19 @@ class _InviteView extends ConsumerWidget {
           const SizedBox(height: 16),
           Row(mainAxisSize: MainAxisSize.min, children: [
             OutlinedButton(
-              onPressed: () async {
+              onPressed: () => unawaited(runUiAction(context, () async {
+                // 辞退するとこの画面は破棄されるので、ref は await の前に読んでおく。
+                final nav = ref.read(navProvider.notifier);
                 await room.leave();
-                ref.read(navProvider.notifier).clearRoom();
-              },
+                nav.clearRoom();
+              }, errorMessage: '招待を辞退できませんでした')),
               child: const Text('辞退'),
             ),
             const SizedBox(width: 12),
-            FilledButton(onPressed: () => room.join(), child: const Text('参加')),
+            FilledButton(
+                onPressed: () => unawaited(runUiAction(context, () => room.join(),
+                    errorMessage: 'ルームに参加できませんでした')),
+                child: const Text('参加')),
           ]),
         ]),
       ),
