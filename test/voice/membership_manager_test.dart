@@ -360,6 +360,51 @@ void main() {
     });
   });
 
+  test('レート制限で待っている更新は、その間の参加し直しを上書きしない', () {
+    run(() {
+      mm = create();
+      mm.join();
+      fa.flushMicrotasks();
+      final own = parseRtcMemberships(
+        type: kCallMemberEventType,
+        content: api.of('state').single.content!,
+        sender: '@alice:matrix.org',
+        originServerTs: t0 - 250,
+      );
+      mm.onMembershipsChanged(own);
+
+      // 更新がレート制限で 5 秒待つ。
+      api.failNext('state', rateLimited(5000));
+      fa.elapse(const Duration(milliseconds: 480000));
+      expect(api.of('state'), hasLength(2));
+      expect(api.of('state')[1].content!['expires'], 2 * expiry);
+
+      // 待っている間に自分のメンバーシップが消され、参加し直す。
+      fa.elapse(const Duration(milliseconds: 1000));
+      mm.onMembershipsChanged(const []);
+      fa.flushMicrotasks();
+      expect(api.of('state'), hasLength(3));
+      final rejoin = api.of('state')[2];
+      expect(rejoin.content!['expires'], expiry);
+      expect(rejoin.content!.containsKey('created_ts'), isFalse);
+      expect(mm.status, RtcMembershipStatus.connected);
+
+      // 待機が明けても古い内容（古い created_ts・2 期間分の expires）は送らない。
+      fa.elapse(const Duration(milliseconds: 4000));
+      expect(api.of('state'), hasLength(3));
+      expect(mm.expireUpdateIterations, 1);
+      expect(mm.nextRefreshAtMs, t0 + 481000 + 480000);
+
+      // 次の更新は参加し直した時刻を基準にする。
+      fa.elapse(const Duration(milliseconds: 476000));
+      expect(api.of('state'), hasLength(4));
+      final r = api.of('state')[3];
+      expect(r.atMs, t0 + 481000 + 480000);
+      expect(r.content!['expires'], 2 * expiry);
+      expect(r.content!['created_ts'], t0 + 481000);
+    });
+  });
+
   group('delayed events（MSC4140）', () {
     const config = RtcMembershipConfig(useDelayedEvents: true);
 

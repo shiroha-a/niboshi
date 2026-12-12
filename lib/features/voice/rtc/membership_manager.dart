@@ -219,6 +219,11 @@ class RtcMembershipManager {
   bool _delayedEventsUsable = false;
 
   int _generation = 0;
+
+  /// 参加し直すたびに増やす。参加し直しは [_generation] を変えないので、
+  /// それより前に始まった更新（レート制限で待機中など）が、参加し直した後に
+  /// 古い `created_ts`・`expires` を送ったり状態を書き換えたりしないよう、これで見分ける。
+  int _joinEpoch = 0;
   int _startTime = 0;
   int _iterations = 1;
   int? _ownCreatedTs;
@@ -264,6 +269,7 @@ class RtcMembershipManager {
     if (_active) return;
     _active = true;
     final gen = ++_generation;
+    _joinEpoch++;
     _iterations = 1;
     _ownCreatedTs = null;
     _delayedEventsUsable = config.useDelayedEvents;
@@ -356,16 +362,22 @@ class RtcMembershipManager {
   /// js-sdk の updateExpiryOnJoinedEvent。
   Future<void> _refresh(int gen) async {
     if (gen != _generation || !_active) return;
+    final epoch = _joinEpoch;
     final next = _iterations + 1;
     final content = _makeContent(config.membershipExpiryMs * next);
     try {
-      await _withRetry(
-        gen,
-        'UpdateExpiry',
-        () =>
-            api.sendStateEvent(roomId, kCallMemberEventType, stateKey, content),
-      );
+      await _withRetry(gen, 'UpdateExpiry', () {
+        // 待っている間に参加し直していたら、古い内容で上書きしない。
+        if (epoch != _joinEpoch) throw const _Cancelled();
+        return api.sendStateEvent(
+          roomId,
+          kCallMemberEventType,
+          stateKey,
+          content,
+        );
+      });
       _checkGen(gen);
+      if (epoch != _joinEpoch) return;
       _iterations = next;
       _lastSentTs = _nowMs();
       _scheduleRefresh(gen);
@@ -418,6 +430,7 @@ class RtcMembershipManager {
           }
         } else {
           // サーバーが退出イベントを送ってしまった。最初から参加し直す。
+          _joinEpoch++;
           _hasMemberEvent = false;
           _ownCreatedTs = null;
           _refreshTimer?.cancel();
@@ -457,6 +470,7 @@ class RtcMembershipManager {
     if (_nowMs() - _lastSentTs < config.ownMembershipMissingGraceMs) return;
     final gen = _generation;
     _rejoining = true;
+    _joinEpoch++;
     _hasMemberEvent = false;
     _ownCreatedTs = null;
     _refreshTimer?.cancel();
