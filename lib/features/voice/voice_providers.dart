@@ -31,8 +31,9 @@ final voiceCallStateProvider = StreamProvider<VoiceCallState>((ref) async* {
 
 /// あるルームの通話参加者（自分が参加していなくても分かる）。
 /// 自分が参加中のルームは LiveKit の情報（発話中・ミュート）で補完される。
+/// 誰も見なくなったら購読を解除する。
 final roomVoiceParticipantsProvider =
-    StreamProvider.family<List<VoiceParticipant>, String>((ref, roomId) async* {
+    StreamProvider.autoDispose.family<List<VoiceParticipant>, String>((ref, roomId) async* {
   final c = ref.watch(voiceControllerProvider);
   final client = ref.watch(clientProvider);
   List<VoiceParticipant> current() {
