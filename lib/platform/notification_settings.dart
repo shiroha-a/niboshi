@@ -5,6 +5,8 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/logging.dart';
+
 class NotificationSettings {
   const NotificationSettings({
     this.enabled = true,
@@ -13,12 +15,22 @@ class NotificationSettings {
     this.closeToTray = true,
   });
 
-  factory NotificationSettings.fromJson(Map<String, Object?> j) => NotificationSettings(
-    enabled: j['enabled'] as bool? ?? true,
-    mentionsAndDmsOnly: j['mentionsAndDmsOnly'] as bool? ?? true,
-    playSound: j['playSound'] as bool? ?? true,
-    closeToTray: j['closeToTray'] as bool? ?? true,
-  );
+  /// 保存済み JSON から復元する。bool 以外の値が入っているフィールドは既定値（true）を使う。
+  factory NotificationSettings.fromJson(Map<String, Object?> j) {
+    bool flag(String key) {
+      final v = j[key];
+      if (v is bool) return v;
+      if (v != null) log('notifications').fine('通知設定の $key の型が不正なため既定値を使います: ${v.runtimeType}');
+      return true;
+    }
+
+    return NotificationSettings(
+      enabled: flag('enabled'),
+      mentionsAndDmsOnly: flag('mentionsAndDmsOnly'),
+      playSound: flag('playSound'),
+      closeToTray: flag('closeToTray'),
+    );
+  }
 
   /// デスクトップ通知・Android 通知を出す。
   final bool enabled;
@@ -55,8 +67,14 @@ class NotificationSettingsNotifier extends AsyncNotifier<NotificationSettings> {
     final raw = prefs.getString(_prefsKey);
     if (raw == null) return const NotificationSettings();
     try {
-      return NotificationSettings.fromJson((jsonDecode(raw) as Map).cast<String, Object?>());
-    } on FormatException {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) {
+        log('notifications').warning('保存された通知設定が JSON オブジェクトではないため既定値を使います');
+        return const NotificationSettings();
+      }
+      return NotificationSettings.fromJson(decoded.cast<String, Object?>());
+    } on FormatException catch (e) {
+      log('notifications').warning('保存された通知設定の JSON が壊れているため既定値を使います', e);
       return const NotificationSettings();
     }
   }

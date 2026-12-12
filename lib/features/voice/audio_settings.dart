@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:meta/meta.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/logging.dart';
 import 'voice_models.dart';
 
 @immutable
@@ -101,37 +102,45 @@ class AudioSettings {
         'joinMuteMode': joinMuteMode.name,
       };
 
+  /// 保存済み JSON から復元する。型が合わないフィールドは例外にせず既定値を使う。
   factory AudioSettings.fromJson(Map<String, Object?> json) {
     const d = AudioSettings();
-    final modeName = json['noiseSuppressionMode'] as String?;
+    T? field<T>(String key) {
+      final v = json[key];
+      if (v == null || v is T) return v as T?;
+      log('voice').fine('音声設定の $key の型が不正なため既定値を使います: ${v.runtimeType}');
+      return null;
+    }
+
+    final modeName = field<String>('noiseSuppressionMode');
     final NoiseSuppressionMode nsMode;
     if (modeName != null) {
       nsMode = modeName == NoiseSuppressionMode.off.name
           ? NoiseSuppressionMode.off
           : NoiseSuppressionMode.rnnoise;
-    } else if (json['noiseSuppression'] is bool) {
-      nsMode = (json['noiseSuppression'] as bool)
+    } else if (field<bool>('noiseSuppression') case final enabled?) {
+      nsMode = enabled
           ? NoiseSuppressionMode.rnnoise
           : NoiseSuppressionMode.off;
     } else {
       nsMode = d.noiseSuppressionMode;
     }
     return AudioSettings(
-      inputDeviceId: json['inputDeviceId'] as String?,
-      outputDeviceId: json['outputDeviceId'] as String?,
+      inputDeviceId: field<String>('inputDeviceId'),
+      outputDeviceId: field<String>('outputDeviceId'),
       inputMode: VoiceInputMode.values.firstWhere(
         (m) => m.name == json['inputMode'],
         orElse: () => d.inputMode,
       ),
       vadThresholdDb:
-          (json['vadThresholdDb'] as num?)?.toDouble() ?? d.vadThresholdDb,
-      pttKey: json['pttKey'] as String? ?? d.pttKey,
+          field<num>('vadThresholdDb')?.toDouble() ?? d.vadThresholdDb,
+      pttKey: field<String>('pttKey') ?? d.pttKey,
       noiseSuppressionMode: nsMode,
       inputGainDb: clampMicInputGainDb(
-        (json['inputGainDb'] as num?)?.toDouble() ?? d.inputGainDb,
+        field<num>('inputGainDb')?.toDouble() ?? d.inputGainDb,
       ),
-      echoCancellation: json['echoCancellation'] as bool? ?? d.echoCancellation,
-      autoGainControl: json['autoGainControl'] as bool? ?? d.autoGainControl,
+      echoCancellation: field<bool>('echoCancellation') ?? d.echoCancellation,
+      autoGainControl: field<bool>('autoGainControl') ?? d.autoGainControl,
       joinMuteMode: VoiceJoinMuteMode.values.firstWhere(
         (m) => m.name == json['joinMuteMode'],
         orElse: () => d.joinMuteMode,
@@ -157,9 +166,14 @@ class AudioSettingsStore {
     final raw = prefs.getString(_key);
     if (raw == null) return const AudioSettings();
     try {
-      return AudioSettings.fromJson(
-          (jsonDecode(raw) as Map).cast<String, Object?>());
-    } on FormatException {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) {
+        log('voice').warning('保存された音声設定が JSON オブジェクトではないため既定値を使います');
+        return const AudioSettings();
+      }
+      return AudioSettings.fromJson(decoded.cast<String, Object?>());
+    } on FormatException catch (e) {
+      log('voice').warning('保存された音声設定の JSON が壊れているため既定値を使います', e);
       return const AudioSettings();
     }
   }
