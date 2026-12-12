@@ -364,11 +364,23 @@ class RtcEncryptionManager {
   bool _joined = false;
   StreamSubscription<RtcReceivedKey>? _sub;
 
+  /// [allKeys] に残す、参加者（デバイス）ごとの鍵インデックスの数（新しい順）。
+  /// 遅れて届くフレームは直前の数世代の鍵で足りるので、それより古いものは捨てる。
+  static const maxKeyIndexesPerParticipant = 16;
+
+  /// メンバーシップ待ちで保留する鍵の上限（超えたら古いものから捨てる）。
+  static const maxPendingKeys = 256;
+
+  /// OutdatedKeyFilter で参加者ごとに覚えるインデックスの上限。
+  static const _maxTsPerParticipant = 256;
+
   /// OutdatedKeyFilter: 参加者 → インデックス → 受信時刻。
   final Map<String, Map<int, int>> _tsBuffer = {};
   final List<RtcReceivedKey> _pending = [];
 
   /// 受け取った鍵（参加者キー → 鍵の一覧）。LiveKit 側の準備が遅れたとき用。
+  /// 参加者ごとに [maxKeyIndexesPerParticipant] 個のインデックスまで保持し、
+  /// 退出した参加者の分は [onMembershipsUpdate] で捨てる。
   final Map<String, List<RtcMediaKeyUpdate>> _keyRings = {};
 
   /// 現在の送信鍵のインデックス（テスト用）。
@@ -397,6 +409,7 @@ class RtcEncryptionManager {
   /// メンバーシップが変わるたびに呼ぶ（js-sdk の onMembershipsUpdate）。
   void onMembershipsUpdate() {
     if (!_joined) return;
+    _dropLeftParticipants();
     _ensureKeyDistribution();
     final pending = List.of(_pending);
     _pending.clear();
@@ -450,8 +463,39 @@ class RtcEncryptionManager {
   }
 
   void _emit(RtcMediaKeyUpdate u) {
-    (_keyRings['${u.userId}|${u.deviceId}'] ??= []).add(u);
+    final ring = _keyRings['${u.userId}|${u.deviceId}'] ??= [];
+    // 同じ参加者 ID・インデックスの古い鍵は上書きされるので残さない。
+    ring
+      ..removeWhere(
+        (e) => e.index == u.index && e.backendIdentity == u.backendIdentity,
+      )
+      ..add(u);
+    // 新しい順に maxKeyIndexesPerParticipant 個のインデックスだけ残す。
+    final keep = <int>{};
+    for (var i = ring.length - 1; i >= 0; i--) {
+      if (keep.length >= maxKeyIndexesPerParticipant &&
+          !keep.contains(ring[i].index)) {
+        break;
+      }
+      keep.add(ring[i].index);
+    }
+    if (keep.length < ring.length) {
+      ring.removeWhere((e) => !keep.contains(e.index));
+    }
     onMediaKey(u);
+  }
+
+  /// セッションから居なくなった参加者の鍵を捨てる（自分の鍵は残す）。
+  /// LiveKit 側に設定済みの鍵は消えない。参加し直した参加者は鍵を配り直す。
+  void _dropLeftParticipants() {
+    final active = <String>{'$userId|$deviceId'};
+    for (final m in getMemberships()) {
+      active.add('${m.userId}|${m.deviceId}');
+    }
+    _keyRings.removeWhere((k, _) => !active.contains(k));
+    _tsBuffer.removeWhere(
+      (k, _) => !active.any((p) => k.startsWith('$p|')),
+    );
   }
 
   Future<void> _rollout() async {
@@ -536,7 +580,13 @@ class RtcEncryptionManager {
     final buf = _tsBuffer.putIfAbsent(mapKey, () => {});
     final latest = buf[k.index];
     if (latest != null && latest > k.receivedAtMs) return; // 古い鍵
-    buf[k.index] = k.receivedAtMs;
+    // 挿入順を新しさの順に保ち、上限を超えたら古いインデックスから忘れる。
+    buf
+      ..remove(k.index)
+      ..[k.index] = k.receivedAtMs;
+    while (buf.length > _maxTsPerParticipant) {
+      buf.remove(buf.keys.first);
+    }
     _addKeyToParticipant(k);
   }
 
@@ -551,6 +601,9 @@ class RtcEncryptionManager {
     if (member == null) {
       // メンバーシップがまだ届いていない。届いたら付け直す。
       _pending.add(k);
+      if (_pending.length > maxPendingKeys) {
+        _pending.removeRange(0, _pending.length - maxPendingKeys);
+      }
       return;
     }
     final Uint8List bytes;

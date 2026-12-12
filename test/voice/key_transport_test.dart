@@ -513,6 +513,152 @@ void main() {
       });
     });
 
+    void receiveKey(String user, String device, int index, {int fill = 1}) {
+      transport.handleToDeviceEvent(
+        type: kCallEncryptionKeysEventType,
+        sender: user,
+        content: buildEncryptionKeysContent(
+          roomId: room,
+          memberId: '$user:$device',
+          deviceId: device,
+          keyBase64: base64.encode(List<int>.filled(32, fill)),
+          index: index,
+        ),
+        wasEncrypted: true,
+      );
+      fa.flushMicrotasks();
+    }
+
+    test('受信した鍵は参加者ごとに新しいインデックスだけ保持する（_keyRings が増え続けない）', () {
+      fakeAsync((async) {
+        setup(async);
+        mgr.onMembershipsUpdate();
+        fa.flushMicrotasks();
+        const n = RtcEncryptionManager.maxKeyIndexesPerParticipant;
+        for (var i = 0; i < 300; i++) {
+          receiveKey('@bob:x', 'B', i % 256, fill: i % 256);
+        }
+        final bob = mgr.allKeys.where((k) => k.userId == '@bob:x').toList();
+        // legacy とハッシュ化の 2 つの参加者 ID × 直近 n 個のインデックス。
+        expect(bob, hasLength(2 * n));
+        final expected = [for (var i = 300 - n; i < 300; i++) i % 256];
+        expect(bob.map((k) => k.index).toSet(), expected.toSet());
+        // LiveKit への通知自体は毎回行う。
+        expect(keys.where((k) => !k.isLocal), hasLength(600));
+
+        // 同じインデックスの鍵を受け直すと、古い鍵を置き換える。
+        receiveKey('@bob:x', 'B', expected.last, fill: 99);
+        final again = mgr.allKeys
+            .where((k) => k.userId == '@bob:x' && k.index == expected.last)
+            .toList();
+        expect(again, hasLength(2));
+        expect(again.every((k) => k.key.every((b) => b == 99)), isTrue);
+        expect(
+          mgr.allKeys.where((k) => k.userId == '@bob:x'),
+          hasLength(2 * n),
+        );
+      });
+    });
+
+    test('退出した参加者の鍵は捨て、自分の鍵は残す', () {
+      fakeAsync((async) {
+        setup(async);
+        memberships.add(member('@carol:x', 'C'));
+        mgr.onMembershipsUpdate();
+        fa.flushMicrotasks();
+        receiveKey('@bob:x', 'B', 0);
+        receiveKey('@carol:x', 'C', 0);
+        expect(mgr.allKeys.where((k) => k.userId == '@carol:x'), hasLength(2));
+
+        memberships.removeWhere((m) => m.userId == '@carol:x');
+        mgr.onMembershipsUpdate();
+        fa.flushMicrotasks();
+        expect(mgr.allKeys.where((k) => k.userId == '@carol:x'), isEmpty);
+        expect(mgr.allKeys.where((k) => k.userId == '@bob:x'), hasLength(2));
+        expect(mgr.allKeys.where((k) => k.isLocal), isNotEmpty);
+
+        // 自分のメンバーシップが一覧に無くても自分の鍵は捨てない。
+        memberships.removeWhere((m) => m.userId == me);
+        mgr.onMembershipsUpdate();
+        fa.flushMicrotasks();
+        expect(mgr.allKeys.where((k) => k.isLocal), isNotEmpty);
+      });
+    });
+
+    test('メンバーシップ待ちの鍵は上限を超えると古いものから捨てる', () {
+      fakeAsync((async) {
+        setup(async);
+        mgr.onMembershipsUpdate();
+        fa.flushMicrotasks();
+        const max = RtcEncryptionManager.maxPendingKeys;
+        for (var i = 0; i < max + 10; i++) {
+          receiveKey('@spam:x', 'S$i', 0);
+        }
+        // 最後の 1 台だけメンバーになると、その鍵は保留から設定される。
+        memberships.add(member('@spam:x', 'S${max + 9}'));
+        mgr.onMembershipsUpdate();
+        fa.flushMicrotasks();
+        expect(
+          keys.where((k) => k.userId == '@spam:x').map((k) => k.deviceId),
+          everyElement('S${max + 9}'),
+        );
+        // 最初の 1 台は保留から捨てられているので、後から参加しても設定されない。
+        memberships.add(member('@spam:x', 'S0'));
+        mgr.onMembershipsUpdate();
+        fa.flushMicrotasks();
+        expect(keys.where((k) => k.deviceId == 'S0'), isEmpty);
+        // 保留が溢れていない最後の方の 1 台は設定される。
+        memberships.add(member('@spam:x', 'S${max + 8}'));
+        mgr.onMembershipsUpdate();
+        fa.flushMicrotasks();
+        expect(keys.where((k) => k.deviceId == 'S${max + 8}'), hasLength(2));
+      });
+    });
+
+    test('leave() で受信済みの鍵をすべて捨てる', () async {
+      // StreamSubscription.cancel の完了がルートゾーンで通知されるため
+      // fakeAsync を使わずに確かめる。
+      final t = ToDeviceKeyTransport(
+        api: FakeToDevice(),
+        roomId: room,
+        userId: me,
+        deviceId: myDevice,
+        memberId: '$me:$myDevice',
+      );
+      final ms = [member(me, myDevice), member('@bob:x', 'B')];
+      final m = RtcEncryptionManager(
+        userId: me,
+        deviceId: myDevice,
+        memberId: '$me:$myDevice',
+        ownBackendIdentities: ['$me:$myDevice'],
+        getMemberships: () => ms,
+        transport: t,
+        onMediaKey: (_) {},
+        useKeyDelayMs: 0,
+        random: Random(1),
+      )
+        ..join()
+        ..onMembershipsUpdate();
+      t.handleToDeviceEvent(
+        type: kCallEncryptionKeysEventType,
+        sender: '@bob:x',
+        content: buildEncryptionKeysContent(
+          roomId: room,
+          memberId: '@bob:x:B',
+          deviceId: 'B',
+          keyBase64: base64.encode(List<int>.filled(32, 1)),
+          index: 0,
+        ),
+        wasEncrypted: true,
+      );
+      await Future<void>.delayed(Duration.zero);
+      await m.idle;
+      expect(m.allKeys.where((k) => !k.isLocal), hasLength(2));
+      await m.leave();
+      expect(m.allKeys, isEmpty);
+      await t.dispose();
+    });
+
     test('同一デバイスが 10 秒以内に新しい membershipTs で再参加しても sharedWith が重複せず再配布される', () {
       fakeAsync((async) {
         setup(async);
